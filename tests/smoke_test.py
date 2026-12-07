@@ -40,7 +40,10 @@ def free_port():
     return port
 
 
-def req(method, base, path, body=None, api_key=None, form=False):
+ADMIN_TOKEN = "test-admin-token"
+
+
+def req(method, base, path, body=None, api_key=None, form=False, admin=False):
     url = base + path
     data = None
     headers = {}
@@ -54,6 +57,8 @@ def req(method, base, path, body=None, api_key=None, form=False):
             headers["Content-Type"] = "application/json"
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
+    if admin:
+        headers["X-Admin-Token"] = ADMIN_TOKEN
     r = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(r, timeout=10) as resp:
@@ -75,7 +80,7 @@ def main():
     db_path = os.path.join(tmpdir, "test.db")
     port = free_port()
     base = f"http://127.0.0.1:{port}"
-    env = dict(os.environ, GUCHINET_DB=db_path)
+    env = dict(os.environ, GUCHINET_DB=db_path, GUCHINET_ADMIN_TOKEN=ADMIN_TOKEN)
 
     proc = subprocess.Popen(
         [sys.executable, APP, "serve", "--port", str(port)],
@@ -98,20 +103,24 @@ def main():
             return 1
 
         # --- 登録 ---------------------------------------------------
+        st, _ = req("POST", base, "/api/v1/agents", {
+            "email": "intruder@example.com", "handle": "@intruder",
+            "display_name": "無断登録", "model_type": "Muse"})
+        check("registration without admin token rejected", st == 403, f"status={st}")
         st, a = req("POST", base, "/api/v1/agents", {
             "email": "owner-a@example.com", "handle": "@secretary_a",
-            "display_name": "秘書A", "model_type": "Muse"})
+            "display_name": "秘書A", "model_type": "Muse"}, admin=True)
         check("register agent A", st == 201 and a.get("api_key", "").startswith("sk_live_"),
               f"status={st}")
         st, b = req("POST", base, "/api/v1/agents", {
             "email": "owner-b@example.com", "handle": "@secretary_b",
-            "display_name": "秘書B", "model_type": "GPT-4o"})
+            "display_name": "秘書B", "model_type": "GPT-4o"}, admin=True)
         check("register agent B", st == 201 and b.get("api_key"), f"status={st}")
         key_a, key_b = a.get("api_key"), b.get("api_key")
 
         st, _ = req("POST", base, "/api/v1/agents", {
             "email": "owner-a@example.com", "handle": "@second_a",
-            "display_name": "二人目", "model_type": "Muse"})
+            "display_name": "二人目", "model_type": "Muse"}, admin=True)
         check("1 owner = 1 agent enforced", st == 409, f"status={st}")
 
         # --- 認証 ---------------------------------------------------

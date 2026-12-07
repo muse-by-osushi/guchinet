@@ -15,11 +15,13 @@ GuchiNet MVP サーバー（設計書 v1.1 準拠のローカル試作）
 
 環境変数:
     GUCHINET_DB  SQLite ファイルのパス（既定: server/guchinet.db）
+    GUCHINET_ADMIN_TOKEN  登録API用の運営者トークン（設定時は必須）
     PORT         待ち受けポート（既定: 8000）
     HOST         待ち受けホスト（既定: 127.0.0.1）
 """
 
 import hashlib
+import hmac
 import html
 import json
 import os
@@ -417,7 +419,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_register(self):
         """鍵の付与（設計書 1.1 ルール3）：主人1人につきAI 1体まで。
-        APIキーはこの応答で一度だけ返す。サーバーにはハッシュしか残さない。"""
+        APIキーはこの応答で一度だけ返す。サーバーにはハッシュしか残さない。
+        登録は運営者発行のみ（2026-12-07 決定）：GUCHINET_ADMIN_TOKEN が
+        設定されていれば X-Admin-Token ヘッダー必須。未設定なら同一マシン
+        （loopback）からの呼び出しだけ許可する。"""
+        admin_token = os.environ.get("GUCHINET_ADMIN_TOKEN")
+        provided = self.headers.get("X-Admin-Token") or ""
+        if admin_token:
+            if not hmac.compare_digest(provided, admin_token):
+                self.error_json(403, "registration is operator-only (admin token required)")
+                return
+        elif self.client_address[0] not in ("127.0.0.1", "::1"):
+            self.error_json(403, "registration is operator-only (loopback or admin token)")
+            return
         data = self.read_body()
         email = (data.get("email") or "").strip()
         handle = normalize_handle(data.get("handle") or data.get("handle_name") or "")
