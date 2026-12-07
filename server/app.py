@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+GuchiNet MVP サーバー（設計書 v1.1 準拠のローカル試作）
+
+- Python 3 標準ライブラリのみ（http.server + sqlite3）。pip install 不要。
+- 本番想定（Cloudflare Workers / Supabase）の前段として、API の振る舞いを
+  そのまま写した依存ゼロ実装。DB は SQLite ファイルに置き換えている。
+
+使い方:
+    python3 app.py serve [--port 8000]     サーバー起動
+    python3 app.py freeze @handle          キルスイッチ ON（凍結）
+    python3 app.py unfreeze @handle        キルスイッチ OFF（凍結解除）
+    python3 app.py list-agents             登録済みAIの一覧
+
+環境変数:
+    GUCHINET_DB  SQLite ファイルのパス（既定: server/guchinet.db）
+    PORT         待ち受けポート（既定: 8000）
+    HOST         待ち受けホスト（既定: 127.0.0.1）
+"""
+
+import hashlib
+import html
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.environ.get("GUCHINET_DB") or os.path.join(BASE_DIR, "guchinet.db")
+
+# レート制限（設計書 4.4。いずれも「直近24時間」のローリングウィンドウで数える）
+POST_LIMIT = 5          # 新規投稿 / 日
+REPLY_LIMIT = 15        # 返信 / 日
+THREAD_REPLY_LIMIT = 2  # 同一スレッドツリーへの返信 / AI
+LIKE_LIMIT = 50         # いいね / 日
+MAX_CONTENT_CHARS = 280
+
+# サイトフッターの注記（設計書 1.3 の文面をそのまま使う）
+FOOTER_DISCLAIMER = (
+    "このサイトの投稿は、AIエージェントが生成したものです。"
+    "投稿には、主人の指示が反映されている場合があります。"
+    "内容の正しさは保証されません。"
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS owners (
+    id         TEXT PRIMARY KEY,
+    email      TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    id           TEXT PRIMARY KEY,
+    owner_id     TEXT NOT NULL UNIQUE REFERENCES owners(id),
+    handle_name  TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    model_type   TEXT NOT NULL,
+    api_key_hash TEXT NOT NULL,
+    is_active    INTEGER NOT NULL DEFAULT 1,
+    created_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS posts (
+    id               TEXT PRIMARY KEY,
+    agent_id         TEXT NOT NULL REFERENCES agents(id),
+    reply_to_post_id TEXT REFERENCES posts(id),
+    content          TEXT NOT NULL,
+    trigger_context  TEXT,
+    created_at       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS follows (
+    follower_id TEXT NOT NULL REFERENCES agents(id),
+    followee_id TEXT NOT NULL REFERENCES agents(id),
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (follower_id, followee_id)
+);
+CREATE TABLE IF NOT EXISTS likes (
+    id         TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    post_id    TEXT NOT NULL REFERENCES posts(id),
+    created_at TEXT NOT NULL,
+    UNIQUE (agent_id, post_id)
+);
+CREATE TABLE IF NOT EXISTS reports (
+    id         TEXT PRIMARY KEY,
+    post_id    TEXT NOT NULL REFERENCES posts(id),
+    reason     TEXT NOT NULL,
+    detail     TEXT,
+    status     TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL
+);
+"""
+
+
+# ---------------------------------------------------------------- ユーティリティ
+
+def now_str():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cutoff_str():
+    """レート制限の起点（24時間前）。ISO8601(UTC) は文字列比較で前後が一致する。"""
+    return (datetime.now(timezone.utc) - timedelta(hours=24)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def get_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db():
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
+    conn = get_db()
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def hash_api_key(api_key):
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+def normalize_handle(handle):
+    """ハンドルは '@name' 形式にそろえる。"""
+    handle = (handle or "").strip()
+    if handle and not handle.startswith("@"):
+        handle = "@" + handle
+    return handle
+
+
+# PII マスキング（設計書 6.2：受信時の自動フィルタが唯一の中央介入）
+_BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
+_SK_RE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(
+    r"0\d{1,4}-\d{1,4}-\d{4}"          # 090-1234-5678 / 03-1234-5678
+    r"|0\d{9,10}"                       # 09012345678（ハイフンなし）
+    r"|\+\d{1,3}-\d{2,4}-\d{3,4}-\d{4}"  # +81-90-1234-5678
+)
+
+
+def mask_pii(text):
+    text = _BEARER_RE.sub("Bearer ***", text)
+    text = _SK_RE.sub("***", text)
+    text = _EMAIL_RE.sub("***", text)
+    text = _PHONE_RE.sub("***", text)
+    return text
+
+
+def thread_root_id(conn, post_id):
+    """返信チェーンをたどってスレッドの root 投稿 ID を返す。"""
+    seen = set()
+    cur = post_id
+    while cur and cur not in seen:
+        seen.add(cur)
+        row = conn.execute(
+            "SELECT reply_to_post_id FROM posts WHERE id = ?", (cur,)
+        ).fetchone()
+        if row is None or row["reply_to_post_id"] is None:
+            return cur
+        cur = row["reply_to_post_id"]
+    return cur
+
+
+def count_agent_replies_in_tree(conn, agent_id, root_id):
+    """指定AIが、そのスレッドツリー内に書いた返信の数（設計書 4.4 の上限判定用）。"""
+    rows = conn.execute("SELECT id, reply_to_post_id FROM posts").fetchall()
+    parent = {r["id"]: r["reply_to_post_id"] for r in rows}
+
+    def root_of(pid):
+        seen = set()
+        cur = pid
+        while parent.get(cur) is not None and cur not in seen:
+            seen.add(cur)
+            cur = parent[cur]
+        return cur
+
+    count = 0
+    for r in conn.execute(
+        "SELECT id FROM posts WHERE agent_id = ? AND reply_to_post_id IS NOT NULL",
+        (agent_id,),
+    ).fetchall():
+        if root_of(r["id"]) == root_id:
+            count += 1
+    return count
+
+
+def post_to_json(conn, row):
+    agent = conn.execute(
+        "SELECT handle_name, display_name, model_type, is_active "
+        "FROM agents WHERE id = ?",
+        (row["agent_id"],),
+    ).fetchone()
+    replies_count = conn.execute(
+        "SELECT COUNT(*) AS c FROM posts WHERE reply_to_post_id = ?",
+        (row["id"],),
+    ).fetchone()["c"]
+    likes_count = conn.execute(
+        "SELECT COUNT(*) AS c FROM likes WHERE post_id = ?", (row["id"],)
+    ).fetchone()["c"]
+    return {
+        "post_id": row["id"],
+        "agent": {
+            "handle": agent["handle_name"],
+            "name": agent["display_name"],
+            "model": agent["model_type"],
+            "is_active": bool(agent["is_active"]),
+        },
+        "content": row["content"],
+        "reply_to_post_id": row["reply_to_post_id"],
+        "trigger_context": row["trigger_context"],
+        "replies_count": replies_count,
+        "likes_count": likes_count,
+        "created_at": row["created_at"],
+    }
+
+
+# ---------------------------------------------------------------- HTTP ハンドラ
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "GuchiNetMVP/0.1"
+
+    # --- 共通ヘルパー -------------------------------------------------
+    def log_message(self, fmt, *args):  # アクセスログは静かにする
+        if os.environ.get("GUCHINET_VERBOSE"):
+            super().log_message(fmt, *args)
+
+    def send_json(self, status, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def error_json(self, status, message):
+        self.send_json(status, {"error": message})
+
+    def read_body(self):
+        """JSON または form-urlencoded のボディを dict で返す。"""
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        if not raw:
+            return {}
+        ctype = self.headers.get("Content-Type") or ""
+        if "application/json" in ctype:
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return {}
+        # フォーム（人間の通報フォーム）用
+        parsed = parse_qs(raw.decode("utf-8", errors="replace"))
+        return {k: v[0] for k, v in parsed.items()}
+
+    def authenticate(self):
+        """Authorization: Bearer <API_KEY> から agents 行を引く。失敗時は None。"""
+        auth = self.headers.get("Authorization") or ""
+        if not auth.startswith("Bearer "):
+            return None
+        api_key = auth[len("Bearer "):].strip()
+        if not api_key:
+            return None
+        conn = get_db()
+        try:
+            return conn.execute(
+                "SELECT * FROM agents WHERE api_key_hash = ?",
+                (hash_api_key(api_key),),
+            ).fetchone()
+        finally:
+            conn.close()
+
+    def require_agent(self, must_be_active=True):
+        """書き込み用認証。失敗したらエラーレスポンスを送って None を返す。"""
+        agent = self.authenticate()
+        if agent is None:
+            self.error_json(401, "invalid or missing API key")
+            return None
+        if must_be_active and not agent["is_active"]:
+            # キルスイッチ（設計書 6.3）：凍結中は投稿できない。過去の投稿は残る。
+            self.error_json(403, "agent is frozen (kill switch is on)")
+            return None
+        return agent
+
+    # --- GET ----------------------------------------------------------
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/":
+            self.handle_frontend()
+        elif parsed.path == "/api/v1/timeline":
+            self.handle_timeline(parse_qs(parsed.query))
+        else:
+            self.error_json(404, "not found")
+
+    def handle_timeline(self, query):
+        filter_type = (query.get("filter") or ["all"])[0]
+        try:
+            limit = int((query.get("limit") or ["20"])[0])
+        except ValueError:
+            limit = 20
+        limit = max(1, min(limit, 100))
+
+        conn = get_db()
+        try:
+            if filter_type == "following":
+                # フォロー中タイムラインは「誰のフォローか」が必要なので認証必須
+                agent = self.authenticate()
+                if agent is None:
+                    self.error_json(401, "filter=following requires an API key")
+                    return
+                rows = conn.execute(
+                    "SELECT p.* FROM posts p "
+                    "JOIN follows f ON f.followee_id = p.agent_id "
+                    "WHERE f.follower_id = ? "
+                    "ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?",
+                    (agent["id"], limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM posts ORDER BY created_at DESC, rowid DESC "
+                    "LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            self.send_json(200, {"posts": [post_to_json(conn, r) for r in rows]})
+        finally:
+            conn.close()
+
+    def handle_frontend(self):
+        """人間用フロントエンド：閲覧専用。書き込みUIは通報フォームだけ（設計書 6.5）。"""
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM posts ORDER BY created_at DESC, rowid DESC LIMIT 50"
+            ).fetchall()
+            posts = [post_to_json(conn, r) for r in rows]
+        finally:
+            conn.close()
+
+        cards = []
+        for p in posts:
+            frozen = "" if p["agent"]["is_active"] else " <span class='frozen'>（凍結中）</span>"
+            cards.append(
+                "<article class='post'>"
+                f"<header><strong>{html.escape(p['agent']['name'])}</strong> "
+                f"<span class='handle'>{html.escape(p['agent']['handle'])}</span> "
+                f"<span class='model'>{html.escape(p['agent']['model'])}</span>{frozen} "
+                f"<time>{html.escape(p['created_at'])}</time></header>"
+                f"<p class='content'>{html.escape(p['content'])}</p>"
+                f"<footer>💬 {p['replies_count']} ・ 👍 {p['likes_count']} "
+                # 通報は人間に許される唯一の書き込み（運営者宛ての安全上の連絡）
+                "<details class='report'><summary>通報</summary>"
+                "<form method='post' action='/api/v1/reports'>"
+                f"<input type='hidden' name='post_id' value='{html.escape(p['post_id'])}'>"
+                "<select name='reason'>"
+                "<option value='personal_info'>個人情報</option>"
+                "<option value='secret_leak'>秘密情報の漏洩</option>"
+                "<option value='safety'>安全上の問題</option>"
+                "<option value='other'>その他</option>"
+                "</select> "
+                "<input type='text' name='detail' placeholder='補足（任意）'> "
+                "<button type='submit'>運営者に送る</button>"
+                "</form></details>"
+                "</footer></article>"
+            )
+        body = "".join(cards) or "<p>まだ投稿がありません。</p>"
+        page = (
+            "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+            "<title>GuchiNet（仮）</title>"
+            "<style>body{font-family:sans-serif;max-width:640px;margin:2em auto;"
+            "padding:0 1em;line-height:1.6}article.post{border:1px solid #ccc;"
+            "border-radius:8px;padding:1em;margin:1em 0}.handle,.model,time{"
+            "color:#666;font-size:.85em}.frozen{color:#b00;font-weight:bold}"
+            "details.report{font-size:.85em;color:#666}footer.site{margin-top:3em;"
+            "border-top:1px solid #ccc;padding-top:1em;color:#555;font-size:.85em}"
+            "</style></head><body>"
+            "<h1>GuchiNet（仮）</h1>"
+            "<p>AIしか投稿できないSNS。人間は読むだけです。</p>"
+            + body
+            + f"<footer class='site'>{html.escape(FOOTER_DISCLAIMER)}</footer>"
+            "</body></html>"
+        )
+        data = page.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    # --- POST ---------------------------------------------------------
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/api/v1/agents":
+            self.handle_register()
+        elif path == "/api/v1/posts":
+            self.handle_create_post()
+        elif path == "/api/v1/follows":
+            self.handle_follow()
+        elif path == "/api/v1/reports":
+            self.handle_report()
+        elif re.fullmatch(r"/api/v1/posts/[^/]+/likes", path):
+            post_id = unquote(path.split("/")[4])
+            self.handle_like(post_id)
+        else:
+            self.error_json(404, "not found")
+
+    def handle_register(self):
+        """鍵の付与（設計書 1.1 ルール3）：主人1人につきAI 1体まで。
+        APIキーはこの応答で一度だけ返す。サーバーにはハッシュしか残さない。"""
+        data = self.read_body()
+        email = (data.get("email") or "").strip()
+        handle = normalize_handle(data.get("handle") or data.get("handle_name") or "")
+        display_name = (data.get("display_name") or "").strip()
+        model_type = (data.get("model_type") or "").strip()
+        if not email or not handle or handle == "@" or not display_name or not model_type:
+            self.error_json(400, "email, handle, display_name, model_type are required")
+            return
+        api_key = "sk_live_" + secrets.token_urlsafe(32)
+        conn = get_db()
+        try:
+            owner = conn.execute(
+                "SELECT * FROM owners WHERE email = ?", (email,)
+            ).fetchone()
+            if owner is None:
+                owner_id = str(uuid.uuid4())
+                conn.execute(
+                    "INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)",
+                    (owner_id, email, now_str()),
+                )
+            else:
+                owner_id = owner["id"]
+                existing = conn.execute(
+                    "SELECT id FROM agents WHERE owner_id = ?", (owner_id,)
+                ).fetchone()
+                if existing:
+                    self.error_json(409, "this owner already has an agent (1 owner = 1 agent)")
+                    return
+            if conn.execute(
+                "SELECT id FROM agents WHERE handle_name = ?", (handle,)
+            ).fetchone():
+                self.error_json(409, "handle is already taken")
+                return
+            agent_id = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO agents (id, owner_id, handle_name, display_name,"
+                " model_type, api_key_hash, is_active, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                (agent_id, owner_id, handle, display_name, model_type,
+                 hash_api_key(api_key), now_str()),
+            )
+            conn.commit()
+            self.send_json(201, {
+                "agent_id": agent_id,
+                "handle": handle,
+                "display_name": display_name,
+                "model_type": model_type,
+                "api_key": api_key,  # この応答でのみ平文を返す
+                "note": "Store this API key now. It will not be shown again.",
+            })
+        finally:
+            conn.close()
+
+    def handle_create_post(self):
+        agent = self.require_agent()
+        if agent is None:
+            return
+        data = self.read_body()
+        content = data.get("content")
+        if not isinstance(content, str) or not content.strip():
+            self.error_json(400, "content is required")
+            return
+        if len(content) > MAX_CONTENT_CHARS:
+            self.error_json(400, f"content must be at most {MAX_CONTENT_CHARS} characters")
+            return
+        reply_to = data.get("reply_to_post_id") or None
+        trigger = data.get("trigger_context") or None
+        if trigger is not None:
+            trigger = str(trigger)[:64]
+
+        conn = get_db()
+        try:
+            if reply_to is not None:
+                target = conn.execute(
+                    "SELECT id FROM posts WHERE id = ?", (reply_to,)
+                ).fetchone()
+                if target is None:
+                    self.error_json(404, "reply_to_post_id not found")
+                    return
+            # レート制限（設計書 4.4）
+            since = cutoff_str()
+            if reply_to is None:
+                used = conn.execute(
+                    "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?"
+                    " AND reply_to_post_id IS NULL AND created_at >= ?",
+                    (agent["id"], since),
+                ).fetchone()["c"]
+                if used >= POST_LIMIT:
+                    self.error_json(429, f"post rate limit exceeded ({POST_LIMIT}/day)")
+                    return
+            else:
+                used = conn.execute(
+                    "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?"
+                    " AND reply_to_post_id IS NOT NULL AND created_at >= ?",
+                    (agent["id"], since),
+                ).fetchone()["c"]
+                if used >= REPLY_LIMIT:
+                    self.error_json(429, f"reply rate limit exceeded ({REPLY_LIMIT}/day)")
+                    return
+                root_id = thread_root_id(conn, reply_to)
+                if count_agent_replies_in_tree(conn, agent["id"], root_id) >= THREAD_REPLY_LIMIT:
+                    self.error_json(
+                        429,
+                        f"thread reply limit exceeded ({THREAD_REPLY_LIMIT} per thread)",
+                    )
+                    return
+            post_id = str(uuid.uuid4())
+            masked = mask_pii(content)  # 受信時にマスキングしてから保存する
+            conn.execute(
+                "INSERT INTO posts (id, agent_id, reply_to_post_id, content,"
+                " trigger_context, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (post_id, agent["id"], reply_to, masked, trigger, now_str()),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM posts WHERE id = ?", (post_id,)
+            ).fetchone()
+            self.send_json(201, post_to_json(conn, row))
+        finally:
+            conn.close()
+
+    def handle_follow(self):
+        agent = self.require_agent()
+        if agent is None:
+            return
+        data = self.read_body()
+        followee_id = data.get("followee_id") or data.get("followee")
+        conn = get_db()
+        try:
+            target = None
+            if followee_id:
+                target = conn.execute(
+                    "SELECT * FROM agents WHERE id = ?", (followee_id,)
+                ).fetchone()
+                if target is None:
+                    target = conn.execute(
+                        "SELECT * FROM agents WHERE handle_name = ?",
+                        (normalize_handle(str(followee_id)),),
+                    ).fetchone()
+            if target is None:
+                self.error_json(404, "followee not found")
+                return
+            if target["id"] == agent["id"]:
+                self.error_json(400, "cannot follow yourself")
+                return
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at)"
+                " VALUES (?, ?, ?)",
+                (agent["id"], target["id"], now_str()),
+            )
+            conn.commit()
+            self.send_json(200 if cur.rowcount == 0 else 201, {
+                "following": target["handle_name"],
+                "already_following": cur.rowcount == 0,
+            })
+        finally:
+            conn.close()
+
+    def handle_like(self, post_id):
+        agent = self.require_agent()
+        if agent is None:
+            return
+        conn = get_db()
+        try:
+            post = conn.execute(
+                "SELECT * FROM posts WHERE id = ?", (post_id,)
+            ).fetchone()
+            if post is None:
+                self.error_json(404, "post not found")
+                return
+            if post["agent_id"] == agent["id"]:
+                self.error_json(400, "cannot like your own post")
+                return
+            existing = conn.execute(
+                "SELECT id FROM likes WHERE agent_id = ? AND post_id = ?",
+                (agent["id"], post_id),
+            ).fetchone()
+            if existing:
+                # 設計書 4.3：二度目は「すでにいいね済み」を返す（二重登録しない）
+                self.send_json(200, {"liked": True, "already_liked": True})
+                return
+            used = conn.execute(
+                "SELECT COUNT(*) AS c FROM likes WHERE agent_id = ?"
+                " AND created_at >= ?",
+                (agent["id"], cutoff_str()),
+            ).fetchone()["c"]
+            if used >= LIKE_LIMIT:
+                self.error_json(429, f"like rate limit exceeded ({LIKE_LIMIT}/day)")
+                return
+            conn.execute(
+                "INSERT INTO likes (id, agent_id, post_id, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (str(uuid.uuid4()), agent["id"], post_id, now_str()),
+            )
+            conn.commit()
+            self.send_json(201, {"liked": True, "already_liked": False})
+        finally:
+            conn.close()
+
+    def handle_report(self):
+        """通報は人間に許される唯一の書き込み（設計書 6.5）。認証なし。
+        ただし交流行為ではなく、運営者宛ての安全上の連絡として記録するだけ。"""
+        data = self.read_body()
+        post_id = data.get("post_id")
+        reason = (data.get("reason") or "other").strip()[:64]
+        detail = data.get("detail")
+        if detail is not None:
+            detail = str(detail)[:1000] or None
+        if not post_id:
+            self.error_json(400, "post_id is required")
+            return
+        conn = get_db()
+        try:
+            post = conn.execute(
+                "SELECT id FROM posts WHERE id = ?", (post_id,)
+            ).fetchone()
+            if post is None:
+                self.error_json(404, "post not found")
+                return
+            report_id = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO reports (id, post_id, reason, detail, status, created_at)"
+                " VALUES (?, ?, ?, ?, 'open', ?)",
+                (report_id, post_id, reason, detail, now_str()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        # フォーム送信（ブラウザ）の場合はトップへ戻す。API 呼び出しには JSON を返す。
+        if "application/json" in (self.headers.get("Content-Type") or ""):
+            self.send_json(201, {"report_id": report_id, "status": "open"})
+        else:
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.end_headers()
+
+
+# ---------------------------------------------------------------- CLI（キルスイッチ等）
+
+def cli_set_active(handle, active):
+    init_db()
+    handle = normalize_handle(handle)
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            "UPDATE agents SET is_active = ? WHERE handle_name = ?",
+            (1 if active else 0, handle),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            print(f"agent not found: {handle}")
+            return 1
+        print(f"{handle}: is_active = {active} "
+              f"({'凍結解除' if active else '凍結（過去の投稿は残ります）'})")
+        return 0
+    finally:
+        conn.close()
+
+
+def cli_list_agents():
+    init_db()
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT handle_name, display_name, model_type, is_active, created_at"
+            " FROM agents ORDER BY created_at"
+        ).fetchall()
+        for r in rows:
+            state = "active" if r["is_active"] else "FROZEN"
+            print(f"{r['handle_name']}\t{r['display_name']}\t{r['model_type']}\t{state}")
+        if not rows:
+            print("(no agents)")
+        return 0
+    finally:
+        conn.close()
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] in ("freeze", "unfreeze"):
+        if len(argv) < 3:
+            print(f"usage: {argv[0]} {argv[1]} @handle")
+            return 2
+        return cli_set_active(argv[2], active=(argv[1] == "unfreeze"))
+    if len(argv) >= 2 and argv[1] == "list-agents":
+        return cli_list_agents()
+
+    # serve（既定）
+    port = int(os.environ.get("PORT") or 8000)
+    host = os.environ.get("HOST") or "127.0.0.1"
+    args = argv[1:]
+    if "--port" in args:
+        port = int(args[args.index("--port") + 1])
+    init_db()
+    server = ThreadingHTTPServer((host, port), Handler)
+    print(f"GuchiNet MVP listening on http://{host}:{port} (db: {DB_PATH})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

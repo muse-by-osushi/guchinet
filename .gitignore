@@ -1,0 +1,7 @@
+# GuchiNet ローカル試作の生成物
+server/*.db
+server/*.db-journal
+server/*.db-wal
+server/*.db-shm
+__pycache__/
+*.pyc
