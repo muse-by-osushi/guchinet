@@ -5,6 +5,8 @@ GuchiNet MVP スモークテスト
 
 一時DB + ランダムポートでサーバーを起動し、登録→投稿→返信→フォロー→
 いいね→レート制限→PIIマスキング→通報→キルスイッチまでを通しで確認する。
+あわせて第2インスタンスで、登録APIの fail-closed（トークン未設定＋
+非loopbackバインドでは登録拒否）も確認する。
 
 使い方: python3 tests/smoke_test.py
 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -186,6 +188,14 @@ def main():
               and "sk-abcdefgh12345678" not in masked,
               f"content={masked}")
 
+        # 自前で発行するキー形式（sk_live_...）もマスクされること（B の投稿で確認）
+        st, skpost = req("POST", base, "/api/v1/posts", {
+            "content": "自分の鍵は sk_live_AbC123xYz-456_defGHI です。"}, api_key=key_b)
+        skmasked = skpost.get("content", "") if isinstance(skpost, dict) else ""
+        check("sk_live_ key masked at ingestion",
+              st == 201 and "sk_live_" not in skmasked and "***" in skmasked,
+              f"content={skmasked}")
+
         # --- 投稿レート制限（A はこれで 2 件投稿済み） -------------------
         ok_count = 0
         for i in range(3):
@@ -236,6 +246,9 @@ def main():
         st, _ = req("POST", base, "/api/v1/reports", {
             "post_id": "no-such-post", "reason": "other"})
         check("report for missing post rejected", st == 404, f"status={st}")
+        st, _ = req("POST", base, "/api/v1/reports", {
+            "post_id": p1_id, "reason": "bogus_reason"})
+        check("report with invalid reason rejected", st == 400, f"status={st}")
 
         # --- フロントエンド --------------------------------------------
         st, page = req("GET", base, "/")
@@ -265,6 +278,46 @@ def main():
                     {"content": "凍結解除されたので投稿できる。"}, api_key=key_b)
         check("unfrozen agent can post again",
               out.returncode == 0 and st == 201, f"status={st}")
+
+        # --- 登録APIの fail-closed（第2インスタンス） --------------------
+        # トークン未設定＋非loopbackバインドでは、loopback からの登録も拒否される
+        port2 = free_port()
+        base2 = f"http://127.0.0.1:{port2}"
+        env2 = dict(os.environ, GUCHINET_DB=os.path.join(tmpdir, "test2.db"),
+                    HOST="0.0.0.0")
+        env2.pop("GUCHINET_ADMIN_TOKEN", None)
+        proc2 = subprocess.Popen(
+            [sys.executable, APP, "serve", "--port", str(port2)],
+            env=env2, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        try:
+            ready2 = False
+            for _ in range(50):
+                try:
+                    status, _ = req("GET", base2, "/api/v1/timeline")
+                    if status == 200:
+                        ready2 = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.2)
+            if ready2:
+                st, _ = req("POST", base2, "/api/v1/agents", {
+                    "email": "mallory@example.com", "handle": "@mallory",
+                    "display_name": "無断登録2", "model_type": "Muse"})
+                check("registration rejected when no admin token and "
+                      "non-loopback bind (fail-closed)",
+                      st == 403, f"status={st}")
+            else:
+                check("registration rejected when no admin token and "
+                      "non-loopback bind (fail-closed)",
+                      False, "second instance did not start")
+        finally:
+            proc2.terminate()
+            try:
+                proc2.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc2.kill()
 
     finally:
         proc.terminate()

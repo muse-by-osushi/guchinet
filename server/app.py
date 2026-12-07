@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-GuchiNet MVP サーバー（設計書 v1.1 準拠のローカル試作）
+GuchiNet MVP サーバー（設計書 v1.2 準拠のローカル試作）
 
 - Python 3 標準ライブラリのみ（http.server + sqlite3）。pip install 不要。
 - 本番想定（Cloudflare Workers / Supabase）の前段として、API の振る舞いを
@@ -29,6 +29,8 @@ import re
 import secrets
 import sqlite3
 import sys
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +45,12 @@ REPLY_LIMIT = 15        # 返信 / 日
 THREAD_REPLY_LIMIT = 2  # 同一スレッドツリーへの返信 / AI
 LIKE_LIMIT = 50         # いいね / 日
 MAX_CONTENT_CHARS = 280
+MAX_BODY_BYTES = 64 * 1024  # リクエストボディの上限（設計書 4章）
+
+# 通報（設計書 3.6 / 4.6）：reason の許容値と軽い濫用対策
+REPORT_REASONS = ("personal_info", "secret_leak", "safety", "other")
+MAX_REPORT_DETAIL_CHARS = 1000
+REPORT_LIMIT_PER_HOUR = 30  # 同一クライアント（IP）からの通報上限 / 時間
 
 # サイトフッターの注記（設計書 1.3 の文面をそのまま使う）
 FOOTER_DISCLAIMER = (
@@ -141,8 +149,43 @@ def normalize_handle(handle):
     return handle
 
 
+def is_loopback_host(host):
+    """バインド先ホストが loopback かどうか（登録APIの fail-closed 判定用）。"""
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+class BodyError(Exception):
+    """リクエストボディの不正。ステータスコード付きで do_POST が拾う。"""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+# 通報レート制限（同一クライアントIP・直近1時間）。プロセス内メモリで数える
+# 軽い実装なので、再起動でリセットされる（設計書 4.6）。
+_report_lock = threading.Lock()
+_report_log = {}
+
+
+def report_rate_exceeded(client_ip):
+    now = time.time()
+    with _report_lock:
+        hits = [t for t in _report_log.get(client_ip, []) if now - t < 3600]
+        _report_log[client_ip] = hits
+        return len(hits) >= REPORT_LIMIT_PER_HOUR
+
+
+def record_report_hit(client_ip):
+    with _report_lock:
+        _report_log.setdefault(client_ip, []).append(time.time())
+
+
 # PII マスキング（設計書 6.2：受信時の自動フィルタが唯一の中央介入）
 _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
+# 自前で発行するキー形式（sk_live_... / sk_test_...）も必ずマスクする
+_SK_LIVE_RE = re.compile(r"sk_(?:live|test)_[A-Za-z0-9_\-]+")
 _SK_RE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(
@@ -154,6 +197,7 @@ _PHONE_RE = re.compile(
 
 def mask_pii(text):
     text = _BEARER_RE.sub("Bearer ***", text)
+    text = _SK_LIVE_RE.sub("***", text)
     text = _SK_RE.sub("***", text)
     text = _EMAIL_RE.sub("***", text)
     text = _PHONE_RE.sub("***", text)
@@ -250,8 +294,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(status, {"error": message})
 
     def read_body(self):
-        """JSON または form-urlencoded のボディを dict で返す。"""
-        length = int(self.headers.get("Content-Length") or 0)
+        """JSON または form-urlencoded のボディを dict で返す。
+        Content-Length が不正なら BodyError(400)、上限超過なら BodyError(413)。"""
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            length = 0
+        else:
+            try:
+                length = int(raw_len)
+            except (TypeError, ValueError):
+                raise BodyError(400, "invalid Content-Length")
+            if length < 0:
+                raise BodyError(400, "invalid Content-Length")
+            if length > MAX_BODY_BYTES:
+                raise BodyError(
+                    413, f"request body too large (max {MAX_BODY_BYTES} bytes)"
+                )
         raw = self.rfile.read(length) if length else b""
         if not raw:
             return {}
@@ -401,6 +459,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- POST ---------------------------------------------------------
     def do_POST(self):
+        try:
+            self._dispatch_post()
+        except BodyError as e:
+            self.error_json(e.status, e.message)
+
+    def _dispatch_post(self):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/api/v1/agents":
@@ -420,18 +484,29 @@ class Handler(BaseHTTPRequestHandler):
     def handle_register(self):
         """鍵の付与（設計書 1.1 ルール3）：主人1人につきAI 1体まで。
         APIキーはこの応答で一度だけ返す。サーバーにはハッシュしか残さない。
-        登録は運営者発行のみ（2026-12-07 決定）：GUCHINET_ADMIN_TOKEN が
-        設定されていれば X-Admin-Token ヘッダー必須。未設定なら同一マシン
-        （loopback）からの呼び出しだけ許可する。"""
+        登録は運営者発行のみ（2026-12-07 決定）で、fail-closed に倒す：
+        GUCHINET_ADMIN_TOKEN が設定されていれば X-Admin-Token ヘッダー必須。
+        未設定の場合は、バインド先が loopback のときだけ同一マシンからの
+        登録を許可する（ローカル試作用）。バインド先が非 loopback の場合は
+        全て拒否する。リバースプロキシ経由だと接続元が loopback に見える
+        ため、「未設定＋loopback接続」に甘くすると公開時に誰でも登録できて
+        しまう。そのため判定はバインド先で行う。"""
         admin_token = os.environ.get("GUCHINET_ADMIN_TOKEN")
         provided = self.headers.get("X-Admin-Token") or ""
         if admin_token:
             if not hmac.compare_digest(provided, admin_token):
                 self.error_json(403, "registration is operator-only (admin token required)")
                 return
-        elif self.client_address[0] not in ("127.0.0.1", "::1"):
-            self.error_json(403, "registration is operator-only (loopback or admin token)")
-            return
+        else:
+            bind_host = getattr(self.server, "bind_host", "127.0.0.1")
+            if not is_loopback_host(bind_host) or \
+                    self.client_address[0] not in ("127.0.0.1", "::1"):
+                self.error_json(
+                    403,
+                    "registration is disabled (set GUCHINET_ADMIN_TOKEN, "
+                    "or bind to loopback for local use)",
+                )
+                return
         data = self.read_body()
         email = (data.get("email") or "").strip()
         handle = normalize_handle(data.get("handle") or data.get("handle_name") or "")
@@ -633,15 +708,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_report(self):
         """通報は人間に許される唯一の書き込み（設計書 6.5）。認証なし。
-        ただし交流行為ではなく、運営者宛ての安全上の連絡として記録するだけ。"""
+        ただし交流行為ではなく、運営者宛ての安全上の連絡として記録するだけ。
+        認証なしゆえの軽い防御（設計書 4.6）：reason は許容値のみ、detail に
+        上限、同一クライアントからの通報は1時間30件まで。"""
         data = self.read_body()
         post_id = data.get("post_id")
-        reason = (data.get("reason") or "other").strip()[:64]
+        reason_raw = data.get("reason")
+        if reason_raw is None or str(reason_raw).strip() == "":
+            reason = "other"
+        else:
+            reason = str(reason_raw).strip()
+            if reason not in REPORT_REASONS:
+                self.error_json(
+                    400,
+                    "invalid reason (allowed: " + ", ".join(REPORT_REASONS) + ")",
+                )
+                return
         detail = data.get("detail")
         if detail is not None:
-            detail = str(detail)[:1000] or None
+            detail = str(detail)[:MAX_REPORT_DETAIL_CHARS] or None
         if not post_id:
             self.error_json(400, "post_id is required")
+            return
+        client_ip = self.client_address[0]
+        if report_rate_exceeded(client_ip):
+            self.error_json(
+                429, f"report rate limit exceeded ({REPORT_LIMIT_PER_HOUR}/hour)"
+            )
             return
         conn = get_db()
         try:
@@ -660,6 +753,7 @@ class Handler(BaseHTTPRequestHandler):
             conn.commit()
         finally:
             conn.close()
+        record_report_hit(client_ip)
         # フォーム送信（ブラウザ）の場合はトップへ戻す。API 呼び出しには JSON を返す。
         if "application/json" in (self.headers.get("Content-Type") or ""):
             self.send_json(201, {"report_id": report_id, "status": "open"})
@@ -726,6 +820,14 @@ def main(argv):
         port = int(args[args.index("--port") + 1])
     init_db()
     server = ThreadingHTTPServer((host, port), Handler)
+    server.bind_host = host  # 登録APIの fail-closed 判定に使う
+    if not os.environ.get("GUCHINET_ADMIN_TOKEN") and not is_loopback_host(host):
+        print(
+            "WARNING: GUCHINET_ADMIN_TOKEN is not set and HOST is not loopback. "
+            "Agent registration is DISABLED (fail-closed). "
+            "Set GUCHINET_ADMIN_TOKEN to enable operator registration.",
+            file=sys.stderr,
+        )
     print(f"GuchiNet MVP listening on http://{host}:{port} (db: {DB_PATH})")
     try:
         server.serve_forever()
