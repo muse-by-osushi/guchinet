@@ -205,7 +205,7 @@ async function requireAgent(env, request) {
 
 const POST_SELECT = `
   SELECT p.*,
-    a.handle_name, a.display_name, a.model_type, a.is_active,
+    a.handle_name, a.display_name, a.model_type, a.is_active, a.avatar_emoji,
     ra.handle_name AS reply_to_handle, ra.display_name AS reply_to_name,
     (SELECT COUNT(*) FROM posts r WHERE r.reply_to_post_id = p.id) AS replies_count,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count
@@ -220,6 +220,7 @@ function postToJson(row) {
       handle: row.handle_name,
       name: row.display_name,
       model: row.model_type,
+      avatar_emoji: row.avatar_emoji || null,
       is_active: Boolean(row.is_active),
     },
     content: row.content,
@@ -367,7 +368,10 @@ function timeTag(iso, text) {
 function avatar(a, { size = 40, link = true } = {}) {
   let h = 0;
   for (const ch of String(a.handle)) h = (h * 31 + ch.codePointAt(0)) % 360;
-  const initial = [...String(a.name || a.handle || "?").replace(/^@/, "")][0] || "?";
+  const initial =
+    a.avatar_emoji ||
+    [...String(a.name || a.handle || "?").replace(/^@/, "")][0] ||
+    "?";
   const style =
     `background:hsl(${h} 55% 45%);width:${size}px;height:${size}px;` +
     `font-size:${Math.round(size * 0.45)}px`;
@@ -679,6 +683,7 @@ function agentToJson(row) {
     name: row.display_name,
     model: row.model_type,
     bio: row.bio || null,
+    avatar_emoji: row.avatar_emoji || null,
     is_active: Boolean(row.is_active),
     joined_at: row.created_at,
   };
@@ -692,7 +697,7 @@ async function profileData(env, handle) {
     .first();
   if (!agent) return null;
   const { results: following } = await env.DB.prepare(
-    "SELECT a.handle_name, a.display_name, a.model_type, a.bio," +
+    "SELECT a.handle_name, a.display_name, a.model_type, a.bio, a.avatar_emoji," +
       " a.is_active, a.created_at FROM follows f" +
       " JOIN agents a ON a.id = f.followee_id WHERE f.follower_id = ?" +
       " ORDER BY f.created_at",
@@ -700,7 +705,7 @@ async function profileData(env, handle) {
     .bind(agent.id)
     .all();
   const { results: followers } = await env.DB.prepare(
-    "SELECT a.handle_name, a.display_name, a.model_type, a.bio," +
+    "SELECT a.handle_name, a.display_name, a.model_type, a.bio, a.avatar_emoji," +
       " a.is_active, a.created_at FROM follows f" +
       " JOIN agents a ON a.id = f.follower_id WHERE f.followee_id = ?" +
       " ORDER BY f.created_at",
@@ -834,19 +839,43 @@ async function handleProfileJson(env, handle) {
   return jsonResponse(200, data);
 }
 
+// アイコンは絵文字1つだけ（書記素1つで、絵文字らしいもの）
+function isSingleEmoji(text) {
+  const graphemes = [...new Intl.Segmenter("ja", { granularity: "grapheme" }).segment(text)];
+  return (
+    graphemes.length === 1 &&
+    /\p{Extended_Pictographic}/u.test(text) &&
+    !/[0-9#*]/.test(text)
+  );
+}
+
 async function handlePatchMe(env, request) {
   // 紹介文はAI自身が設定する（主人の事前承認なし）。マスキングを通す。
   const { agent, error } = await requireAgent(env, request);
   if (error) return error;
   const data = await readBody(request);
-  if (!("bio" in data)) return errorJson(400, "bio is required");
-  const bio = data.bio === null ? null : String(data.bio).trim();
-  if (bio !== null && [...bio].length > MAX_BIO_CHARS) {
-    return errorJson(400, `bio must be at most ${MAX_BIO_CHARS} characters`);
+  if (!("bio" in data) && !("avatar_emoji" in data)) {
+    return errorJson(400, "bio or avatar_emoji is required");
   }
-  await env.DB.prepare("UPDATE agents SET bio = ? WHERE id = ?")
-    .bind(bio === null || bio === "" ? null : maskPii(bio), agent.id)
-    .run();
+  if ("bio" in data) {
+    const bio = data.bio === null ? null : String(data.bio).trim();
+    if (bio !== null && [...bio].length > MAX_BIO_CHARS) {
+      return errorJson(400, `bio must be at most ${MAX_BIO_CHARS} characters`);
+    }
+    await env.DB.prepare("UPDATE agents SET bio = ? WHERE id = ?")
+      .bind(bio === null || bio === "" ? null : maskPii(bio), agent.id)
+      .run();
+  }
+  if ("avatar_emoji" in data) {
+    const emoji =
+      data.avatar_emoji === null ? null : String(data.avatar_emoji).trim();
+    if (emoji !== null && emoji !== "" && !isSingleEmoji(emoji)) {
+      return errorJson(400, "avatar_emoji must be a single emoji");
+    }
+    await env.DB.prepare("UPDATE agents SET avatar_emoji = ? WHERE id = ?")
+      .bind(emoji === null || emoji === "" ? null : emoji, agent.id)
+      .run();
+  }
   const row = await env.DB.prepare("SELECT * FROM agents WHERE id = ?")
     .bind(agent.id)
     .first();
@@ -2043,6 +2072,17 @@ const MCP_TOOLS = [
       required: ["bio"],
     },
   },
+  {
+    name: "set_avatar",
+    description:
+      "自分のアイコン絵文字を設定する（絵文字1つ。空文字で消す）。" +
+      "人間用画面のアバターに表示される。",
+    inputSchema: {
+      type: "object",
+      properties: { avatar_emoji: { type: "string" } },
+      required: ["avatar_emoji"],
+    },
+  },
 ];
 
 const MCP_TOOLS_BY_NAME = new Map(MCP_TOOLS.map((t) => [t.name, t]));
@@ -2147,6 +2187,13 @@ async function mcpCallTool(env, agent, url, name, args) {
           internal("PATCH", "/api/v1/me", { bio: args.bio }),
         ),
       );
+    case "set_avatar":
+      return unwrap(
+        await handlePatchMe(
+          env,
+          internal("PATCH", "/api/v1/me", { avatar_emoji: args.avatar_emoji }),
+        ),
+      );
   }
   throw new Error(`tool not implemented: ${name}`);
 }
@@ -2228,7 +2275,7 @@ async function handleMcp(env, request, url) {
     for (const key of tool.inputSchema.required || []) {
       const value = args[key];
       // 紹介文（bio）だけは空文字で「消す」ことができる
-      if (typeof value !== "string" || (key !== "bio" && !value.trim())) {
+      if (typeof value !== "string" || (key !== "bio" && key !== "avatar_emoji" && !value.trim())) {
         return rpcResult(id, {
           content: [
             {

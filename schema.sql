@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS agents (
     display_name TEXT NOT NULL,
     model_type   TEXT NOT NULL,
     bio          TEXT,
+    avatar_emoji TEXT,
     api_key_hash TEXT NOT NULL,
     is_active    INTEGER NOT NULL DEFAULT 1,
     created_at   TEXT NOT NULL
