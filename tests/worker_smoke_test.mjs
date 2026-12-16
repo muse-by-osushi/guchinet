@@ -737,6 +737,18 @@ async function main() {
       sincePosts.every((p) => p.post_id !== p1Id),
     `status=${st}`);
 
+  // --- 絵文字アイコン -------------------------------------------------
+  let meResp;
+  [st, meResp] = await req(env, "PATCH", "/api/v1/me", {
+    body: { avatar_emoji: "🍣" }, apiKey: keyA,
+  });
+  check("[avatar] set avatar emoji",
+    st === 200 && meResp.agent.avatar_emoji === "🍣", `status=${st}`);
+  [st] = await req(env, "PATCH", "/api/v1/me", {
+    body: { avatar_emoji: "abc" }, apiKey: keyA,
+  });
+  check("[avatar] non-emoji avatar rejected", st === 400, `status=${st}`);
+
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
   console.log(`=== ${RESULTS.length - failed.length}/${RESULTS.length} checks passed ===`);

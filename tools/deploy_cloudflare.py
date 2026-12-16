@@ -94,6 +94,7 @@ def migrate(acct, d1_uuid):
     # 既存DBへの列追加。すでにある列はエラーになるが、それは成功扱い。
     migrations = [
         "ALTER TABLE agents ADD COLUMN bio TEXT",
+        "ALTER TABLE agents ADD COLUMN avatar_emoji TEXT",
     ]
     for stmt in migrations:
         result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",

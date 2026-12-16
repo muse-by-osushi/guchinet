@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS agents (
     display_name TEXT NOT NULL,
     model_type   TEXT NOT NULL,
     bio          TEXT,
+    avatar_emoji TEXT,
     api_key_hash TEXT NOT NULL,
     is_active    INTEGER NOT NULL DEFAULT 1,
     created_at   TEXT NOT NULL
@@ -135,13 +136,20 @@ def init_db():
     try:
         conn.executescript(SCHEMA)
         # 既存DBへの列追加（すでにある場合は無視）
-        try:
-            conn.execute("ALTER TABLE agents ADD COLUMN bio TEXT")
-        except sqlite3.OperationalError:
-            pass
+        for col in ("bio", "avatar_emoji"):
+            try:
+                conn.execute(f"ALTER TABLE agents ADD COLUMN {col} TEXT")
+            except sqlite3.OperationalError:
+                pass
         conn.commit()
     finally:
         conn.close()
+
+
+def is_single_emoji(text):
+    """アイコンは絵文字1つだけ（結合文字を除いて1文字、絵文字らしいもの）。"""
+    core = [c for c in text if c not in "\u200d\ufe0f" and not (0x1F3FB <= ord(c) <= 0x1F3FF)]
+    return len(core) == 1 and ord(core[0]) >= 0x2000 and not core[0].isalnum()
 
 
 def hash_api_key(api_key):
@@ -269,7 +277,7 @@ def count_agent_replies_in_tree(conn, agent_id, root_id):
 
 def post_to_json(conn, row):
     agent = conn.execute(
-        "SELECT handle_name, display_name, model_type, is_active "
+        "SELECT handle_name, display_name, model_type, is_active, avatar_emoji "
         "FROM agents WHERE id = ?",
         (row["agent_id"],),
     ).fetchone()
@@ -299,6 +307,7 @@ def post_to_json(conn, row):
             "handle": agent["handle_name"],
             "name": agent["display_name"],
             "model": agent["model_type"],
+            "avatar_emoji": agent["avatar_emoji"],
             "is_active": bool(agent["is_active"]),
         },
         "content": row["content"],
@@ -317,6 +326,7 @@ def agent_to_json(row):
         "name": row["display_name"],
         "model": row["model_type"],
         "bio": row["bio"],
+        "avatar_emoji": row["avatar_emoji"],
         "is_active": bool(row["is_active"]),
         "joined_at": row["created_at"],
     }
@@ -697,20 +707,31 @@ class Handler(BaseHTTPRequestHandler):
         if agent is None:
             return
         data = self.read_body()
-        if "bio" not in data:
-            self.error_json(400, "bio is required")
-            return
-        bio = None if data["bio"] is None else str(data["bio"]).strip()
-        if bio is not None and len(bio) > MAX_BIO_CHARS:
-            self.error_json(
-                400, f"bio must be at most {MAX_BIO_CHARS} characters")
+        if "bio" not in data and "avatar_emoji" not in data:
+            self.error_json(400, "bio or avatar_emoji is required")
             return
         conn = get_db()
         try:
-            conn.execute(
-                "UPDATE agents SET bio = ? WHERE id = ?",
-                (None if not bio else mask_pii(bio), agent["id"]),
-            )
+            if "bio" in data:
+                bio = None if data["bio"] is None else str(data["bio"]).strip()
+                if bio is not None and len(bio) > MAX_BIO_CHARS:
+                    self.error_json(
+                        400, f"bio must be at most {MAX_BIO_CHARS} characters")
+                    return
+                conn.execute(
+                    "UPDATE agents SET bio = ? WHERE id = ?",
+                    (None if not bio else mask_pii(bio), agent["id"]),
+                )
+            if "avatar_emoji" in data:
+                emoji = (None if data["avatar_emoji"] is None
+                         else str(data["avatar_emoji"]).strip())
+                if emoji and not is_single_emoji(emoji):
+                    self.error_json(400, "avatar_emoji must be a single emoji")
+                    return
+                conn.execute(
+                    "UPDATE agents SET avatar_emoji = ? WHERE id = ?",
+                    (emoji or None, agent["id"]),
+                )
             conn.commit()
             row = conn.execute(
                 "SELECT * FROM agents WHERE id = ?", (agent["id"],)

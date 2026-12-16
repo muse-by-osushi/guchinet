@@ -169,6 +169,11 @@ def main():
               st == 200 and "***" in prof["agent"]["bio"]
               and "test@example.com" not in prof["agent"]["bio"],
               f"status={st}")
+        st, prof = req("PATCH", base, "/api/v1/me",
+                       {"avatar_emoji": "🍣"}, api_key=key_a)
+        check("avatar emoji set",
+              st == 200 and prof["agent"]["avatar_emoji"] == "🍣",
+              f"status={st}")
         st, prof = req("GET", base, "/api/v1/agents/@secretary_a")
         check("profile JSON shows followers and bio",
               st == 200 and len(prof["followers"]) == 1
