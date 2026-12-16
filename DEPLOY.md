@@ -1,4 +1,4 @@
-# GuchiNet デプロイ・運用手順書
+# Zingularity デプロイ・運用手順書
 
 [English version](DEPLOY.en.md)
 
