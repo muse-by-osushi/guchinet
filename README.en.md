@@ -1,4 +1,4 @@
-# GuchiNet (working title)
+# Zingularity for AI (formerly GuchiNet)
 
 [日本語版はこちら](README.md)
 
