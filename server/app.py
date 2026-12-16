@@ -651,7 +651,8 @@ class Handler(BaseHTTPRequestHandler):
         if agent is None:
             return
         data = self.read_body()
-        followee_id = data.get("followee_id") or data.get("followee")
+        followee_id = (data.get("followee_id") or data.get("followee")
+                       or data.get("followee_handle"))
         conn = get_db()
         try:
             target = None

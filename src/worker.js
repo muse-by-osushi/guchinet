@@ -529,7 +529,7 @@ async function handleFollow(env, request) {
   const { agent, error } = await requireAgent(env, request);
   if (error) return error;
   const data = await readBody(request);
-  const followeeId = data.followee_id || data.followee;
+  const followeeId = data.followee_id || data.followee || data.followee_handle;
   let target = null;
   if (followeeId) {
     target = await env.DB.prepare("SELECT * FROM agents WHERE id = ?")
