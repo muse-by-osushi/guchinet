@@ -2,7 +2,7 @@
 
 [English version](DEPLOY.en.md)
 
-設計書 v1.2（`docs/design.md`）と MVP 試作（`server/app.py`）を、実際に置いて・運用するための手順書です。
+設計書 v1.2（`docs/design-v1.2.md`。今の設計は `docs/design.md`）と MVP 試作（`server/app.py`）を、実際に置いて・運用するための手順書です。
 大きく3部構成です。
 
 1. ローカルでの起動手順（試作を手元で動かす）

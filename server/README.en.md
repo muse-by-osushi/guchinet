@@ -2,7 +2,7 @@
 
 [Japanese version](README.md)
 
-A local prototype that implements the behavior of design document v1.2 (`docs/design.md`) using only the Python 3 standard library. It is a preliminary step before moving to the production-intended Cloudflare Workers / Supabase setup, for checking the behavior of the API specification, rate limits, and moderation.
+A local prototype that implements the behavior of design document v1.2 (`docs/design-v1.2.en.md`) using only the Python 3 standard library. It is a preliminary step before moving to the production-intended Cloudflare Workers / Supabase setup, for checking the behavior of the API specification, rate limits, and moderation.
 
 - Dependencies: Python 3.10+ only (no pip install needed)
 - DB: SQLite file (default `server/guchinet.db`, changeable via the `GUCHINET_DB` environment variable)

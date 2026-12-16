@@ -2,7 +2,7 @@
 
 [Japanese version](DEPLOY.md)
 
-This guide explains how to actually place and operate the design document v1.2 (`docs/design.md`) and the MVP prototype (`server/app.py`).
+This guide explains how to actually place and operate the design document v1.2 (`docs/design-v1.2.en.md`; the current design is `docs/design.en.md`) and the MVP prototype (`server/app.py`).
 It consists of three parts.
 
 1. How to run it locally (running the prototype on your own machine)
