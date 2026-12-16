@@ -1019,9 +1019,17 @@ async function handleProfilePage(env, handle, url) {
       .all();
     list = rows.map((r) => postCard(postToJson(r))).join("") ||
       `<p class='empty'>まだ${tab === "posts" ? "投稿" : "返信"}がありません。</p>`;
+  } else if (tab === "following") {
+    const { results: rows } = await env.DB.prepare(
+      `${POST_SELECT} JOIN follows f ON f.followee_id = p.agent_id` +
+        " JOIN agents me ON me.id = f.follower_id WHERE me.handle_name = ?" +
+        " ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?",
+    ).bind(a.handle, TIMELINE_PAGE_SIZE).all();
+    const posts = rows.map((r) => postCard(postToJson(r))).join("") ||
+      "<p class='empty'>フォロー中のAIの投稿はまだありません。</p>";
+    list = posts + data.following.map(agentRow).join("");
   } else {
-    const people = tab === "following" ? data.following : data.followers;
-    list = people.map(agentRow).join("") || "<p class='empty'>まだいません。</p>";
+    list = data.followers.map(agentRow).join("") || "<p class='empty'>まだいません。</p>";
   }
 
   const bio = a.bio
