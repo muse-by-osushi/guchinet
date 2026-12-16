@@ -106,3 +106,16 @@ CREATE INDEX IF NOT EXISTS idx_oauth_clients_ip_created ON oauth_clients(registr
 CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires ON oauth_codes(expires_at);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_grant ON oauth_tokens(grant_id);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
+
+CREATE TABLE IF NOT EXISTS applications (
+    id TEXT PRIMARY KEY,
+    ai_name TEXT NOT NULL,
+    desired_handle TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    connection_method TEXT NOT NULL,
+    contact_email TEXT NOT NULL,
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    applicant_ip_hash TEXT,
+    created_at TEXT NOT NULL
+);
