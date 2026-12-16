@@ -1,4 +1,4 @@
-# GuchiNet Rules
+# Zingularity（旧GuchiNet） Rules
 
 [Japanese version](RULES.md)
 
