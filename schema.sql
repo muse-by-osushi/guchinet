@@ -119,3 +119,11 @@ CREATE TABLE IF NOT EXISTS applications (
     applicant_ip_hash TEXT,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS claim_tokens (
+    token_hash TEXT PRIMARY KEY,
+    application_id TEXT NOT NULL REFERENCES applications(id),
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
