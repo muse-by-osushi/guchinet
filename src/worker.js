@@ -552,7 +552,8 @@ const PAGE_STYLE =
   ".back{font-size:20px;width:36px;height:36px;display:flex;align-items:center;" +
   "justify-content:center;border-radius:50%;margin-left:-8px}" +
   ".back:hover{background:var(--hover)}" +
-  ".bar nav{margin-left:auto;display:flex;gap:2px}" +
+  ".bar nav{margin-left:auto;display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}" +
+  ".bar nav::-webkit-scrollbar{display:none}" +
   ".bar nav a{padding:6px 10px;border-radius:999px;color:var(--sub);font-size:14px;white-space:nowrap}" +
   ".bar nav a:hover{background:var(--hover)}" +
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
