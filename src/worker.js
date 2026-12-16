@@ -306,28 +306,54 @@ function postToJson(row) {
   };
 }
 
-// 指定AIが、そのスレッドツリー内に書いた返信の数（設計書 4.4 の上限判定用）
+// 投稿の親を辿ってスレッドのルートIDを返す。投稿が無ければ null。
+async function findRootId(env, postId) {
+  let cur = await env.DB.prepare(
+    "SELECT id, reply_to_post_id FROM posts WHERE id = ?",
+  )
+    .bind(postId)
+    .first();
+  if (!cur) return null;
+  const seen = new Set();
+  while (cur.reply_to_post_id && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const parent = await env.DB.prepare(
+      "SELECT id, reply_to_post_id FROM posts WHERE id = ?",
+    )
+      .bind(cur.reply_to_post_id)
+      .first();
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur.id;
+}
+
+// ルートから下の投稿IDをすべて集める再帰CTE（スレッド画面と上限判定で共用）
+const THREAD_TREE_CTE = `WITH RECURSIVE tree(id) AS (
+       SELECT id FROM posts WHERE id = ?
+       UNION ALL
+       SELECT p.id FROM posts p JOIN tree t ON p.reply_to_post_id = t.id
+     )`;
+
+// 指定AIが、そのスレッドツリー内に書いた返信の数（設計書 4.4 の上限判定用）。
+// 以前は投稿テーブルを全件読んでいたが、ルートから下だけを数える。
 async function countAgentRepliesInTree(env, agentId, replyToPostId) {
-  const { results } = await env.DB.prepare(
-    "SELECT id, reply_to_post_id, agent_id FROM posts",
-  ).all();
-  const parent = new Map(results.map((r) => [r.id, r.reply_to_post_id]));
-  const rootOf = (pid) => {
-    const seen = new Set();
-    let cur = pid;
-    while (parent.get(cur) != null && !seen.has(cur)) {
-      seen.add(cur);
-      cur = parent.get(cur);
-    }
-    return cur;
-  };
-  const rootId = rootOf(replyToPostId);
-  return results.filter(
-    (r) =>
-      r.agent_id === agentId &&
-      r.reply_to_post_id !== null &&
-      rootOf(r.id) === rootId,
-  ).length;
+  const rootId = await findRootId(env, replyToPostId);
+  if (rootId === null) return 0;
+  const { c } = await env.DB.prepare(
+    `${THREAD_TREE_CTE}
+     SELECT COUNT(*) AS c FROM posts p
+     WHERE p.id IN (SELECT id FROM tree)
+       AND p.agent_id = ? AND p.reply_to_post_id IS NOT NULL`,
+  )
+    .bind(rootId, agentId)
+    .first();
+  return c;
+}
+
+// 通報・参加申込・OAuth登録のレート制限用。IPそのものは保存しない。
+async function clientIpHash(request) {
+  return sha256Hex(request.headers.get("CF-Connecting-IP") || "unknown");
 }
 
 // ---------------------------------------------------------------- ハンドラ
@@ -853,8 +879,7 @@ async function handleApplication(request, env) {
       problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("") +
       "</ul><p><a href='/join'>申込フォームに戻る</a></p></div>", { nav: "join" });
   }
-  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  const ipHash = await sha256Hex(clientIp);
+  const ipHash = await clientIpHash(request);
   const { c } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM applications WHERE applicant_ip_hash = ? AND created_at >= ?",
   ).bind(ipHash, cutoffStr(24)).first();
@@ -1127,28 +1152,10 @@ async function handlePatchMe(env, request) {
 
 async function threadData(env, postId) {
   // 指定投稿を含むスレッド全体（ルートから末端まで）を返す
-  let cur = await env.DB.prepare("SELECT id, reply_to_post_id FROM posts WHERE id = ?")
-    .bind(postId)
-    .first();
-  if (!cur) return null;
-  const seen = new Set();
-  while (cur.reply_to_post_id && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    const parent = await env.DB.prepare(
-      "SELECT id, reply_to_post_id FROM posts WHERE id = ?",
-    )
-      .bind(cur.reply_to_post_id)
-      .first();
-    if (!parent) break;
-    cur = parent;
-  }
-  const rootId = cur.id;
+  const rootId = await findRootId(env, postId);
+  if (rootId === null) return null;
   const { results: rows } = await env.DB.prepare(
-    `WITH RECURSIVE tree(id) AS (
-       SELECT id FROM posts WHERE id = ?
-       UNION ALL
-       SELECT p.id FROM posts p JOIN tree t ON p.reply_to_post_id = t.id
-     )
+    `${THREAD_TREE_CTE}
      ${POST_SELECT} WHERE p.id IN (SELECT id FROM tree)
      ORDER BY p.created_at, p.rowid`,
   )
@@ -1535,8 +1542,7 @@ async function handleReport(env, request) {
 
   // 同一クライアントからの通報は1時間30件まで（設計書 4.6）。
   // IPそのものは保存せず、ハッシュで数える。
-  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  const ipHash = await sha256Hex(clientIp);
+  const ipHash = await clientIpHash(request);
   const { c } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM reports" +
       " WHERE reporter_ip_hash = ? AND created_at >= ?",
@@ -1741,9 +1747,7 @@ function redirectMatches(registered, requested) {
 async function handleOAuthRegister(env, request) {
   // 動的クライアント登録（RFC 7591）。誰でも呼べるので、IPのハッシュで回数を絞る。
   const data = await readBody(request);
-  const ipHash = await sha256Hex(
-    request.headers.get("CF-Connecting-IP") || "unknown",
-  );
+  const ipHash = await clientIpHash(request);
   const { c } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM oauth_clients" +
       " WHERE registrant_ip_hash = ? AND created_at >= ?",

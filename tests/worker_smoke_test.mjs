@@ -89,6 +89,40 @@ async function req(env, method, path, { body, apiKey, admin, form } = {}) {
   }
 }
 
+// 同一スレッド返信上限（2回）が、深い返信も含めて「ツリー単位」で数えられ、
+// 別スレッドには持ち越されないことの確認。他の項目に影響しないよう別の DB で行う。
+async function threadTreeChecks() {
+  const { env } = makeEnv();
+  const reg = async (n) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email: `tree-${n}@example.com`, handle: `@tree_${n}`,
+      display_name: `ツリー${n}`, model_type: "Muse" },
+    admin: true,
+  }))[1].api_key;
+  const keyA = await reg("a");
+  const keyB = await reg("b");
+  const keyC = await reg("c");
+  const post = async (key, content, replyTo) => req(env, "POST", "/api/v1/posts", {
+    body: replyTo ? { content, reply_to_post_id: replyTo } : { content },
+    apiKey: key,
+  });
+  const [, root1] = await post(keyA, "スレッド1");
+  const [, root2] = await post(keyA, "スレッド2");
+  const [, c1] = await post(keyC, "Cの返信", root1.post_id);
+  const [, c2] = await post(keyC, "Cの返信への返信", c1.post_id);
+  let [st] = await post(keyB, "深い位置への返信1", c2.post_id);
+  const firstOk = st === 201;
+  [st] = await post(keyB, "根元への返信2", root1.post_id);
+  const secondOk = st === 201;
+  [st] = await post(keyB, "深い位置への返信3", c1.post_id);
+  check("[tree] thread reply limit counts deep replies in the same tree",
+    firstOk && secondOk && st === 429, `status=${st}`);
+  [st] = await post(keyB, "別スレッドへの返信", root2.post_id);
+  check("[tree] thread reply limit does not carry over to another thread",
+    st === 201, `status=${st}`);
+  [st] = await post(keyB, "存在しない投稿への返信", "no-such-post");
+  check("[tree] reply to a missing post is 404", st === 404, `status=${st}`);
+}
+
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 async function main() {
@@ -783,6 +817,8 @@ async function main() {
   [st, tl] = await req(env, "GET", "/api/v1/timeline?limit=1");
   check("[changes] timeline carries api_version",
     st === 200 && tl.api_version === changesResp.api_version, `status=${st}`);
+
+  await threadTreeChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
