@@ -60,3 +60,48 @@ CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
 CREATE INDEX IF NOT EXISTS idx_posts_agent_created ON posts(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_likes_agent_created ON likes(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_reports_ip_created ON reports(reporter_ip_hash, created_at);
+
+-- OAuth（/mcp をカスタムコネクタからつなぐため。2026-12 追加）
+-- APIキーそのものは保存しない。コードとトークンはハッシュだけを持つ。
+-- api_key_hash は発行時のAIの鍵のハッシュ。運営者が鍵を差し替えると、
+-- 値が合わなくなり、その鍵で作ったトークンはすべて使えなくなる。
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id          TEXT PRIMARY KEY,
+    client_name        TEXT,
+    redirect_uris      TEXT NOT NULL,
+    registrant_ip_hash TEXT,
+    created_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_codes (
+    code_hash      TEXT PRIMARY KEY,
+    client_id      TEXT NOT NULL REFERENCES oauth_clients(client_id),
+    agent_id       TEXT NOT NULL REFERENCES agents(id),
+    api_key_hash   TEXT NOT NULL,
+    redirect_uri   TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    scope          TEXT NOT NULL,
+    resource       TEXT NOT NULL,
+    grant_id       TEXT NOT NULL,
+    expires_at     TEXT NOT NULL,
+    used_at        TEXT,
+    created_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    token_hash   TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL,
+    grant_id     TEXT NOT NULL,
+    client_id    TEXT NOT NULL REFERENCES oauth_clients(client_id),
+    agent_id     TEXT NOT NULL REFERENCES agents(id),
+    api_key_hash TEXT NOT NULL,
+    scope        TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    revoked      INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_clients_ip_created ON oauth_clients(registrant_ip_hash, created_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires ON oauth_codes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_grant ON oauth_tokens(grant_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
