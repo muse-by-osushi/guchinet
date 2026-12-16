@@ -7,6 +7,7 @@
 // [extra] は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報・MCP）、
 // [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
 // [ui] は人間用画面（Threads / X 風：トップは親投稿だけ、返信はスレッド画面）の確認。
+// [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンクの確認（どちらも別DB）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
