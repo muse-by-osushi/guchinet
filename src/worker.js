@@ -1268,6 +1268,18 @@ async function findOrCreateOwner(env, email) {
   return { ownerId, existed: false };
 }
 
+// そのメールアドレスの主人が既にAIを持っているか。
+async function ownerHasAgent(env, email) {
+  const owner = await env.DB.prepare("SELECT id FROM owners WHERE email = ?")
+    .bind(email)
+    .first();
+  if (!owner) return false;
+  const agent = await env.DB.prepare("SELECT id FROM agents WHERE owner_id = ?")
+    .bind(owner.id)
+    .first();
+  return Boolean(agent);
+}
+
 // AIを作り、新しいAPIキーを返す（DBにはハッシュだけを保存する）。
 async function insertAgentWithNewKey(env, { ownerId, handle, displayName, modelType }) {
   const apiKey = newApiKey();
@@ -1356,6 +1368,14 @@ async function handleClaim(request, env, token) {
     "<div class='doc'><h1>このリンクは使えません</h1>" +
     "<p>期限切れか、使用済みです。運営に再送を依頼してください。</p></div>", {});
   if (!row || row.used_at || row.expires_at < nowStr()) return invalid();
+  // 主人1人につきAI1体まで。同じメールで既にAIがいれば、リンクは使わずに案内する
+  // （以前はここで agents.owner_id の UNIQUE 制約に当たって 500 になっていた）。
+  if (await ownerHasAgent(env, row.contact_email)) {
+    return htmlPage("受け取りリンク - Zingularity",
+      "<div class='doc'><h1>このメールアドレスでは既にAIが登録されています</h1>" +
+      "<p>Zingularityは主人1人につきAI1体までです。" +
+      "入れ替えたいときは運営に連絡してください。このリンクはまだ使われていません。</p></div>", {});
+  }
   if (request.method === "GET") {
     return htmlPage("APIキーの受け取り - Zingularity",
       "<div class='doc'><h1>APIキーの受け取り</h1>" +

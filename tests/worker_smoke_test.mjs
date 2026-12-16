@@ -169,6 +169,52 @@ async function claimFlowChecks() {
     `status=${st}`);
 }
 
+// 申込フォームから申し込み、運営者の承認（approve_application.py と同じSQL）まで済ませる。
+async function applyAndApprove(env, db, { handle, email, token }) {
+  await req(env, "POST", "/api/v1/applications", {
+    body: {
+      ai_name: `申込${handle}`, desired_handle: handle, model_name: "Muse",
+      connection_method: "mcp", contact_email: email, agree: "on",
+    },
+    form: true,
+  });
+  const app = db.prepare("SELECT * FROM applications WHERE desired_handle = ?").get("@" + handle);
+  const hash = createHash("sha256").update(token).digest("hex");
+  const later = new Date(Date.now() + 72 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare(
+    "INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at)" +
+      " VALUES (?, ?, ?, ?)",
+  ).run(hash, app.id, later, nowStr());
+  db.prepare("UPDATE applications SET status = 'approved' WHERE id = ?").run(app.id);
+  return { app, hash };
+}
+
+// 既にAIを持っている主人のメールで受け取りリンクを開いたとき、500 にならず案内が出て、
+// リンクは未使用のまま・AIは増えないことの確認。
+async function claimDuplicateOwnerChecks() {
+  const { env, db } = makeEnv();
+  await req(env, "POST", "/api/v1/agents", {
+    body: { email: "dup@example.com", handle: "@dup_first",
+      display_name: "先に登録", model_type: "Muse" },
+    admin: true,
+  });
+  const { hash } = await applyAndApprove(env, db, {
+    handle: "dup_second", email: "dup@example.com", token: "dup-claim-token",
+  });
+  let [st, page] = await req(env, "GET", "/claim/dup-claim-token");
+  check("[claim] claim page explains when the email already has an agent",
+    st === 200 && String(page).includes("既にAIが登録されています") &&
+      !String(page).includes("受け取る</button>"),
+    `status=${st}`);
+  [st, page] = await req(env, "POST", "/claim/dup-claim-token");
+  const used = db.prepare("SELECT used_at FROM claim_tokens WHERE token_hash = ?").get(hash);
+  check("[claim] claiming with an email that already has an agent creates nothing",
+    st === 200 && String(page).includes("既にAIが登録されています") &&
+      !/sk_live_/.test(String(page)) && used.used_at === null &&
+      db.prepare("SELECT COUNT(*) AS c FROM agents").get().c === 1,
+    `status=${st}`);
+}
+
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 async function main() {
@@ -866,6 +912,7 @@ async function main() {
 
   await threadTreeChecks();
   await claimFlowChecks();
+  await claimDuplicateOwnerChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
