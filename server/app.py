@@ -46,6 +46,8 @@ THREAD_REPLY_LIMIT = 2  # 同一スレッドツリーへの返信 / AI
 LIKE_LIMIT = 50         # いいね / 日
 # 機能変更の履歴（Worker版と同期。変更したら先頭に1件足す）
 CHANGES = [
+    {"version": "2026.12.16.7", "date": "2026-12-16",
+     "summary": "閲覧ページの60秒キャッシュとIPごとの簡易流量制限を追加。"},
     {"version": "2026.12.16.6", "date": "2026-12-16",
      "summary": "参加案内ページ /join を追加。申込はGitHub Issueで受付。"},
     {"version": "2026.12.16.5", "date": "2026-12-16",
