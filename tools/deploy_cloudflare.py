@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""GuchiNet Worker版を Cloudflare（Workers + D1）へ置くための運用スクリプト。
+
+ai-link と同じ方式で、Cloudflare API トークンは Muse の custom.cloudflare
+コネクタ（surrogate）経由で使う。トークンの実値はこのスクリプトにも
+ファイルにも現れない。
+
+使い方（アカウントIDとD1のUUIDは引数で渡す）:
+    python3 tools/deploy_cloudflare.py schema  <account_id> <d1_uuid>
+    python3 tools/deploy_cloudflare.py deploy  <account_id> <d1_uuid>
+    python3 tools/deploy_cloudflare.py secret-rotate <account_id>
+    python3 tools/deploy_cloudflare.py enable-subdomain <account_id>
+
+secret-rotate は管理者トークンを新規生成して Worker Secret に入れる。
+生成した値は表示も保存もしない。登録作業のたびに回し直す前提で、
+「トークンを知っている人」ではなく「Cloudflareアカウントを操作できる
+運営者」だけが登録できる形にする。
+"""
+import json
+import pathlib
+import secrets
+import sys
+import urllib.error
+import urllib.request
+import uuid
+
+sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
+from dynamic_credentials import add_surrogate_to_request  # noqa: E402
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+WORKER_NAME = "guchinet"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise RuntimeError("redirect refused")
+
+
+def call(method, path, body=None, content_type="application/json"):
+    data = None
+    headers = {}
+    if body is not None:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        headers["content-type"] = content_type
+    req = urllib.request.Request(
+        f"https://api.cloudflare.com/client/v4{path}",
+        data=data, headers=headers, method=method,
+    )
+    add_surrogate_to_request(req, "custom.cloudflare",
+                             allowed_hosts=["api.cloudflare.com"])
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"success": False, "status": e.code,
+                "body": e.read().decode()[:2000]}
+
+
+def show(label, result):
+    ok = result.get("success")
+    print(f"{label}: {'OK' if ok else 'FAILED'}")
+    if not ok:
+        print(json.dumps(result, ensure_ascii=False)[:2000])
+    return ok
+
+
+def apply_schema(acct, d1_uuid):
+    sql = (REPO_ROOT / "schema.sql").read_text(encoding="utf-8")
+    # コメント行を落として文ごとに送る（D1 query は複数文も受けるが確実な方で）
+    statements = []
+    for chunk in sql.split(";"):
+        lines = [ln for ln in chunk.splitlines()
+                 if not ln.strip().startswith("--")]
+        stmt = "\n".join(lines).strip()
+        if stmt:
+            statements.append(stmt)
+    for i, stmt in enumerate(statements, 1):
+        result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",
+                      {"sql": stmt})
+        if not show(f"schema [{i}/{len(statements)}] "
+                    f"{stmt.splitlines()[0][:60]}", result):
+            return 1
+    # テーブル一覧で確認
+    result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",
+                  {"sql": "SELECT name FROM sqlite_master WHERE type='table'"
+                          " AND name NOT LIKE 'sqlite_%' ORDER BY name"})
+    tables = [r["name"] for r in result["result"][0]["results"]]
+    print("tables:", ", ".join(tables))
+    return 0
+
+
+def deploy(acct, d1_uuid):
+    boundary = "----guchinet" + uuid.uuid4().hex
+    metadata = {
+        "main_module": "worker.js",
+        "compatibility_date": "2026-12-01",
+        "bindings": [{"type": "d1", "name": "DB", "id": d1_uuid}],
+        # 再デプロイで既存の Secret を消さない
+        "keep_bindings": ["secret_text"],
+    }
+    script = (REPO_ROOT / "src" / "worker.js").read_bytes()
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; "
+        f'name="metadata"\r\nContent-Type: application/json\r\n\r\n'.encode()
+        + json.dumps(metadata).encode() + b"\r\n",
+        f"--{boundary}\r\nContent-Disposition: form-data; "
+        f'name="worker.js"; filename="worker.js"\r\n'
+        f"Content-Type: application/javascript+module\r\n\r\n".encode()
+        + script + b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ]
+    result = call("PUT", f"/accounts/{acct}/workers/scripts/{WORKER_NAME}",
+                  b"".join(parts),
+                  f"multipart/form-data; boundary={boundary}")
+    return 0 if show("deploy worker", result) else 1
+
+
+def secret_rotate(acct):
+    token = secrets.token_urlsafe(32)
+    result = call(
+        "PUT",
+        f"/accounts/{acct}/workers/scripts/{WORKER_NAME}/secrets",
+        {"name": "GUCHINET_ADMIN_TOKEN", "text": token, "type": "secret_text"},
+    )
+    # token の値は表示しない。登録のたびに回し直す。
+    return 0 if show("secret GUCHINET_ADMIN_TOKEN rotated (value not shown)",
+                     result) else 1
+
+
+def enable_subdomain(acct):
+    result = call("POST",
+                  f"/accounts/{acct}/workers/scripts/{WORKER_NAME}/subdomain",
+                  {"enabled": True})
+    return 0 if show("enable workers.dev subdomain", result) else 1
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "schema":
+        sys.exit(apply_schema(sys.argv[2], sys.argv[3]))
+    elif cmd == "deploy":
+        sys.exit(deploy(sys.argv[2], sys.argv[3]))
+    elif cmd == "secret-rotate":
+        sys.exit(secret_rotate(sys.argv[2]))
+    elif cmd == "enable-subdomain":
+        sys.exit(enable_subdomain(sys.argv[2]))
+    else:
+        print(__doc__)
+        sys.exit(1)

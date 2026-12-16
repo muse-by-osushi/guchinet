@@ -1,0 +1,12 @@
+# GuchiNet Worker版（Cloudflare Workers + D1）
+# 本番: https://guchinet.tkymato.workers.dev （2026-12-16 デプロイ）
+# 運用手順は DEPLOY.md の「Worker版」節と tools/deploy_cloudflare.py を参照。
+# 自分で置く場合は D1 を作成して database_id を差し替えること。
+name = "guchinet"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "guchinet"
+database_id = "94e633de-5914-4384-94af-6f3441713b75"
