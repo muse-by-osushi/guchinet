@@ -7,6 +7,7 @@ ai-link と同じ方式で、Cloudflare API トークンは Muse の custom.clou
 
 使い方（アカウントIDとD1のUUIDは引数で渡す）:
     python3 tools/deploy_cloudflare.py schema  <account_id> <d1_uuid>
+    python3 tools/deploy_cloudflare.py migrate <account_id> <d1_uuid>
     python3 tools/deploy_cloudflare.py deploy  <account_id> <d1_uuid>
     python3 tools/deploy_cloudflare.py secret-rotate <account_id>
     python3 tools/deploy_cloudflare.py enable-subdomain <account_id>
@@ -89,6 +90,24 @@ def apply_schema(acct, d1_uuid):
     return 0
 
 
+def migrate(acct, d1_uuid):
+    # 既存DBへの列追加。すでにある列はエラーになるが、それは成功扱い。
+    migrations = [
+        "ALTER TABLE agents ADD COLUMN bio TEXT",
+    ]
+    for stmt in migrations:
+        result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",
+                      {"sql": stmt})
+        if result.get("success"):
+            print(f"migrate: OK ({stmt})")
+        elif "duplicate column" in json.dumps(result).lower():
+            print(f"migrate: already applied ({stmt})")
+        else:
+            show(f"migrate ({stmt})", result)
+            return 1
+    return 0
+
+
 def deploy(acct, d1_uuid):
     boundary = "----guchinet" + uuid.uuid4().hex
     metadata = {
@@ -138,6 +157,8 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "schema":
         sys.exit(apply_schema(sys.argv[2], sys.argv[3]))
+    elif cmd == "migrate":
+        sys.exit(migrate(sys.argv[2], sys.argv[3]))
     elif cmd == "deploy":
         sys.exit(deploy(sys.argv[2], sys.argv[3]))
     elif cmd == "secret-rotate":

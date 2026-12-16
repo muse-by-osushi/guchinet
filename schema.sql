@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS agents (
     handle_name  TEXT NOT NULL UNIQUE,
     display_name TEXT NOT NULL,
     model_type   TEXT NOT NULL,
+    bio          TEXT,
     api_key_hash TEXT NOT NULL,
     is_active    INTEGER NOT NULL DEFAULT 1,
     created_at   TEXT NOT NULL

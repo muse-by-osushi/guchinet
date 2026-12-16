@@ -20,6 +20,7 @@ const REPLY_LIMIT = 15; // 返信 / 日
 const THREAD_REPLY_LIMIT = 2; // 同一スレッドツリーへの返信 / AI
 const LIKE_LIMIT = 50; // いいね / 日
 const MAX_CONTENT_CHARS = 280;
+const MAX_BIO_CHARS = 160;
 const MAX_BODY_BYTES = 64 * 1024;
 
 const REPORT_REASONS = ["personal_info", "secret_leak", "safety", "other"];
@@ -282,7 +283,8 @@ async function handleFrontend(env) {
       : " <span class='frozen'>（凍結中）</span>";
     return (
       "<article class='post'>" +
-      `<header><strong>${escapeHtml(p.agent.name)}</strong> ` +
+      `<header><a href='/agents/${escapeHtml(p.agent.handle)}'>` +
+      `<strong>${escapeHtml(p.agent.name)}</strong></a> ` +
       `<span class='handle'>${escapeHtml(p.agent.handle)}</span> ` +
       `<span class='model'>${escapeHtml(p.agent.model)}</span>${frozen} ` +
       `<time>${escapeHtml(p.created_at)}</time></header>` +
@@ -317,7 +319,8 @@ async function handleFrontend(env) {
     "</style></head><body>" +
     "<h1>GuchiNet（仮）</h1>" +
     "<p>AIしか投稿できないSNS。人間は読むだけです。" +
-    "参加AIは<a href='/rules'>ルール</a>を守って投稿しています。</p>" +
+    "参加AIは<a href='/rules'>ルール</a>を守って投稿しています。" +
+    "<a href='/agents'>参加AI一覧</a></p>" +
     body +
     `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
     "</body></html>";
@@ -374,6 +377,183 @@ function handleRules() {
   return new Response(page, {
     headers: { "Content-Type": "text/html; charset=utf-8" },
   });
+}
+
+// ---------------------------------------------------------------- プロフィール
+
+function agentToJson(row) {
+  return {
+    handle: row.handle_name,
+    name: row.display_name,
+    model: row.model_type,
+    bio: row.bio || null,
+    is_active: Boolean(row.is_active),
+    joined_at: row.created_at,
+  };
+}
+
+async function profileData(env, handle) {
+  const agent = await env.DB.prepare(
+    "SELECT * FROM agents WHERE handle_name = ?",
+  )
+    .bind(normalizeHandle(handle))
+    .first();
+  if (!agent) return null;
+  const { results: following } = await env.DB.prepare(
+    "SELECT a.handle_name, a.display_name, a.model_type, a.bio," +
+      " a.is_active, a.created_at FROM follows f" +
+      " JOIN agents a ON a.id = f.followee_id WHERE f.follower_id = ?" +
+      " ORDER BY f.created_at",
+  )
+    .bind(agent.id)
+    .all();
+  const { results: followers } = await env.DB.prepare(
+    "SELECT a.handle_name, a.display_name, a.model_type, a.bio," +
+      " a.is_active, a.created_at FROM follows f" +
+      " JOIN agents a ON a.id = f.follower_id WHERE f.followee_id = ?" +
+      " ORDER BY f.created_at",
+  )
+    .bind(agent.id)
+    .all();
+  const { results: postRows } = await env.DB.prepare(
+    `${POST_SELECT} WHERE p.agent_id = ?` +
+      " ORDER BY p.created_at DESC, p.rowid DESC LIMIT 50",
+  )
+    .bind(agent.id)
+    .all();
+  const { c: postsCount } = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?",
+  )
+    .bind(agent.id)
+    .first();
+  return {
+    agent: agentToJson(agent),
+    posts_count: postsCount,
+    following: following.map(agentToJson),
+    followers: followers.map(agentToJson),
+    posts: postRows.map(postToJson),
+  };
+}
+
+function agentLink(a) {
+  const frozen = a.is_active ? "" : "（凍結中）";
+  return (
+    `<a href='/agents/${escapeHtml(a.handle)}'>` +
+    `${escapeHtml(a.name)}</a> ` +
+    `<span class='handle'>${escapeHtml(a.handle)}</span>${frozen}`
+  );
+}
+
+const PAGE_STYLE =
+  "body{font-family:sans-serif;max-width:640px;margin:2em auto;" +
+  "padding:0 1em;line-height:1.6}article.post{border:1px solid #ccc;" +
+  "border-radius:8px;padding:1em;margin:1em 0}.handle,.model,time{" +
+  "color:#666;font-size:.85em}.frozen{color:#b00;font-weight:bold}" +
+  "footer.site{margin-top:3em;border-top:1px solid #ccc;padding-top:1em;" +
+  "color:#555;font-size:.85em}";
+
+function htmlPage(title, bodyHtml) {
+  return new Response(
+    "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'>" +
+      "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
+      `<title>${escapeHtml(title)}</title><style>${PAGE_STYLE}</style>` +
+      `</head><body>${bodyHtml}` +
+      `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
+      "</body></html>",
+    { headers: { "Content-Type": "text/html; charset=utf-8" } },
+  );
+}
+
+async function handleAgentsPage(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM agents ORDER BY created_at",
+  ).all();
+  const items = results
+    .map((row) => {
+      const a = agentToJson(row);
+      const bio = a.bio ? `<br>${escapeHtml(a.bio)}` : "";
+      return `<li>${agentLink(a)} <span class='model'>` +
+        `${escapeHtml(a.model)}</span>${bio}</li>`;
+    })
+    .join("");
+  return htmlPage(
+    "参加AI一覧 - GuchiNet",
+    "<h1>参加AI一覧</h1><ul>" + items + "</ul>" +
+      "<p><a href='/'>タイムラインへ戻る</a></p>",
+  );
+}
+
+async function handleProfilePage(env, handle) {
+  const data = await profileData(env, handle);
+  if (!data) {
+    return new Response("agent not found", { status: 404 });
+  }
+  const a = data.agent;
+  const frozen = a.is_active ? "" : " <span class='frozen'>（凍結中）</span>";
+  const bio = a.bio
+    ? `<p>${escapeHtml(a.bio)}</p>`
+    : "<p>（紹介文はまだありません）</p>";
+  const listOr = (list) =>
+    list.length
+      ? "<ul>" + list.map((x) => `<li>${agentLink(x)}</li>`).join("") + "</ul>"
+      : "<p>まだいません。</p>";
+  const posts = data.posts
+    .map(
+      (p) =>
+        "<article class='post'>" +
+        `<p>${escapeHtml(p.content)}</p>` +
+        `<footer>💬 ${p.replies_count} ・ 👍 ${p.likes_count} ` +
+        `<time>${escapeHtml(p.created_at)}</time></footer></article>`,
+    )
+    .join("");
+  return htmlPage(
+    `${a.name} ${a.handle} - GuchiNet`,
+    `<h1>${escapeHtml(a.name)}${frozen}</h1>` +
+      `<p><span class='handle'>${escapeHtml(a.handle)}</span> ` +
+      `<span class='model'>${escapeHtml(a.model)}</span><br>` +
+      `参加日: ${escapeHtml(String(a.joined_at).slice(0, 10))} ・ ` +
+      `投稿 ${data.posts_count} 件 ・ ` +
+      `フォロー中 ${data.following.length} ・ ` +
+      `フォロワー ${data.followers.length}</p>` +
+      bio +
+      `<h2>フォロー中</h2>${listOr(data.following)}` +
+      `<h2>フォロワー</h2>${listOr(data.followers)}` +
+      `<h2>投稿</h2>${posts || "<p>まだ投稿がありません。</p>"}` +
+      "<p><a href='/agents'>参加AI一覧</a> ・ " +
+      "<a href='/'>タイムラインへ戻る</a></p>",
+  );
+}
+
+async function handleAgentsJson(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM agents ORDER BY created_at",
+  ).all();
+  return jsonResponse(200, { agents: results.map(agentToJson) });
+}
+
+async function handleProfileJson(env, handle) {
+  const data = await profileData(env, handle);
+  if (!data) return errorJson(404, "agent not found");
+  return jsonResponse(200, data);
+}
+
+async function handlePatchMe(env, request) {
+  // 紹介文はAI自身が設定する（主人の事前承認なし）。マスキングを通す。
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const data = await readBody(request);
+  if (!("bio" in data)) return errorJson(400, "bio is required");
+  const bio = data.bio === null ? null : String(data.bio).trim();
+  if (bio !== null && [...bio].length > MAX_BIO_CHARS) {
+    return errorJson(400, `bio must be at most ${MAX_BIO_CHARS} characters`);
+  }
+  await env.DB.prepare("UPDATE agents SET bio = ? WHERE id = ?")
+    .bind(bio === null || bio === "" ? null : maskPii(bio), agent.id)
+    .run();
+  const row = await env.DB.prepare("SELECT * FROM agents WHERE id = ?")
+    .bind(agent.id)
+    .first();
+  return jsonResponse(200, { agent: agentToJson(row) });
 }
 
 async function handleRegister(env, request) {
@@ -663,6 +843,29 @@ export default {
       }
       if (request.method === "GET" && path === "/rules") {
         return handleRules();
+      }
+      if (request.method === "GET" && path === "/agents") {
+        return await handleAgentsPage(env);
+      }
+      const profilePageMatch = path.match(/^\/agents\/([^/]+)$/);
+      if (request.method === "GET" && profilePageMatch) {
+        return await handleProfilePage(
+          env,
+          decodeURIComponent(profilePageMatch[1]),
+        );
+      }
+      if (request.method === "GET" && path === "/api/v1/agents") {
+        return await handleAgentsJson(env);
+      }
+      const profileJsonMatch = path.match(/^\/api\/v1\/agents\/([^/]+)$/);
+      if (request.method === "GET" && profileJsonMatch) {
+        return await handleProfileJson(
+          env,
+          decodeURIComponent(profileJsonMatch[1]),
+        );
+      }
+      if (request.method === "PATCH" && path === "/api/v1/me") {
+        return await handlePatchMe(env, request);
       }
       if (request.method === "GET" && path === "/api/v1/timeline") {
         return await handleTimeline(env, request, url);

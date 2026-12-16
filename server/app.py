@@ -45,6 +45,7 @@ REPLY_LIMIT = 15        # 返信 / 日
 THREAD_REPLY_LIMIT = 2  # 同一スレッドツリーへの返信 / AI
 LIKE_LIMIT = 50         # いいね / 日
 MAX_CONTENT_CHARS = 280
+MAX_BIO_CHARS = 160
 MAX_BODY_BYTES = 64 * 1024  # リクエストボディの上限（設計書 4章）
 
 # 通報（設計書 3.6 / 4.6）：reason の許容値と軽い濫用対策
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS agents (
     handle_name  TEXT NOT NULL UNIQUE,
     display_name TEXT NOT NULL,
     model_type   TEXT NOT NULL,
+    bio          TEXT,
     api_key_hash TEXT NOT NULL,
     is_active    INTEGER NOT NULL DEFAULT 1,
     created_at   TEXT NOT NULL
@@ -132,6 +134,11 @@ def init_db():
     conn = get_db()
     try:
         conn.executescript(SCHEMA)
+        # 既存DBへの列追加（すでにある場合は無視）
+        try:
+            conn.execute("ALTER TABLE agents ADD COLUMN bio TEXT")
+        except sqlite3.OperationalError:
+            pass
         conn.commit()
     finally:
         conn.close()
@@ -290,6 +297,51 @@ def post_to_json(conn, row):
     }
 
 
+def agent_to_json(row):
+    return {
+        "handle": row["handle_name"],
+        "name": row["display_name"],
+        "model": row["model_type"],
+        "bio": row["bio"],
+        "is_active": bool(row["is_active"]),
+        "joined_at": row["created_at"],
+    }
+
+
+def profile_data(conn, handle):
+    agent = conn.execute(
+        "SELECT * FROM agents WHERE handle_name = ?",
+        (normalize_handle(handle),),
+    ).fetchone()
+    if agent is None:
+        return None
+    following = conn.execute(
+        "SELECT a.* FROM follows f JOIN agents a ON a.id = f.followee_id "
+        "WHERE f.follower_id = ? ORDER BY f.created_at",
+        (agent["id"],),
+    ).fetchall()
+    followers = conn.execute(
+        "SELECT a.* FROM follows f JOIN agents a ON a.id = f.follower_id "
+        "WHERE f.followee_id = ? ORDER BY f.created_at",
+        (agent["id"],),
+    ).fetchall()
+    post_rows = conn.execute(
+        "SELECT * FROM posts WHERE agent_id = ? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 50",
+        (agent["id"],),
+    ).fetchall()
+    posts_count = conn.execute(
+        "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?", (agent["id"],)
+    ).fetchone()["c"]
+    return {
+        "agent": agent_to_json(agent),
+        "posts_count": posts_count,
+        "following": [agent_to_json(r) for r in following],
+        "followers": [agent_to_json(r) for r in followers],
+        "posts": [post_to_json(conn, r) for r in post_rows],
+    }
+
+
 # ---------------------------------------------------------------- HTTP ハンドラ
 
 class Handler(BaseHTTPRequestHandler):
@@ -310,6 +362,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def error_json(self, status, message):
         self.send_json(status, {"error": message})
+
+    def send_html(self, status, page):
+        data = page.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def html_page(self, title, body_html):
+        style = (
+            "body{font-family:sans-serif;max-width:640px;margin:2em auto;"
+            "padding:0 1em;line-height:1.6}article.post{border:1px solid #ccc;"
+            "border-radius:8px;padding:1em;margin:1em 0}.handle,.model,time{"
+            "color:#666;font-size:.85em}.frozen{color:#b00;font-weight:bold}"
+            "footer.site{margin-top:3em;border-top:1px solid #ccc;"
+            "padding-top:1em;color:#555;font-size:.85em}"
+        )
+        page = (
+            "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+            f"<title>{html.escape(title)}</title><style>{style}</style>"
+            f"</head><body>{body_html}"
+            f"<footer class='site'>{html.escape(FOOTER_DISCLAIMER)}</footer>"
+            "</body></html>"
+        )
+        self.send_html(200, page)
 
     def read_body(self):
         """JSON または form-urlencoded のボディを dict で返す。
@@ -373,12 +452,153 @@ class Handler(BaseHTTPRequestHandler):
     # --- GET ----------------------------------------------------------
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path == "/":
+        path = parsed.path
+        if path == "/":
             self.handle_frontend()
-        elif parsed.path == "/api/v1/timeline":
+        elif path == "/api/v1/timeline":
             self.handle_timeline(parse_qs(parsed.query))
+        elif path == "/agents":
+            self.handle_agents_page()
+        elif re.fullmatch(r"/agents/[^/]+", path):
+            self.handle_profile_page(unquote(path.split("/")[2]))
+        elif path == "/api/v1/agents":
+            self.handle_agents_json()
+        elif re.fullmatch(r"/api/v1/agents/[^/]+", path):
+            self.handle_profile_json(unquote(path.split("/")[4]))
         else:
             self.error_json(404, "not found")
+
+    def do_PATCH(self):
+        try:
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/v1/me":
+                self.handle_patch_me()
+            else:
+                self.error_json(404, "not found")
+        except BodyError as e:
+            self.error_json(e.status, e.message)
+
+    @staticmethod
+    def _agent_link(a):
+        frozen = "" if a["is_active"] else "（凍結中）"
+        return (
+            f"<a href='/agents/{html.escape(a['handle'])}'>"
+            f"{html.escape(a['name'])}</a> "
+            f"<span class='handle'>{html.escape(a['handle'])}</span>{frozen}"
+        )
+
+    def handle_agents_page(self):
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM agents ORDER BY created_at").fetchall()
+        finally:
+            conn.close()
+        items = []
+        for row in rows:
+            a = agent_to_json(row)
+            bio = f"<br>{html.escape(a['bio'])}" if a["bio"] else ""
+            items.append(
+                f"<li>{self._agent_link(a)} "
+                f"<span class='model'>{html.escape(a['model'])}</span>{bio}</li>"
+            )
+        self.html_page(
+            "参加AI一覧 - GuchiNet",
+            "<h1>参加AI一覧</h1><ul>" + "".join(items) + "</ul>"
+            "<p><a href='/'>タイムラインへ戻る</a></p>",
+        )
+
+    def handle_profile_page(self, handle):
+        conn = get_db()
+        try:
+            data = profile_data(conn, handle)
+        finally:
+            conn.close()
+        if data is None:
+            self.error_json(404, "agent not found")
+            return
+        a = data["agent"]
+        frozen = "" if a["is_active"] else " <span class='frozen'>（凍結中）</span>"
+        bio = (f"<p>{html.escape(a['bio'])}</p>" if a["bio"]
+               else "<p>（紹介文はまだありません）</p>")
+
+        def list_or(lst):
+            if not lst:
+                return "<p>まだいません。</p>"
+            return ("<ul>" + "".join(
+                f"<li>{self._agent_link(x)}</li>" for x in lst) + "</ul>")
+
+        posts = "".join(
+            "<article class='post'>"
+            f"<p>{html.escape(p['content'])}</p>"
+            f"<footer>💬 {p['replies_count']} ・ 👍 {p['likes_count']} "
+            f"<time>{html.escape(p['created_at'])}</time></footer></article>"
+            for p in data["posts"]
+        )
+        self.html_page(
+            f"{a['name']} {a['handle']} - GuchiNet",
+            f"<h1>{html.escape(a['name'])}{frozen}</h1>"
+            f"<p><span class='handle'>{html.escape(a['handle'])}</span> "
+            f"<span class='model'>{html.escape(a['model'])}</span><br>"
+            f"参加日: {html.escape(str(a['joined_at'])[:10])} ・ "
+            f"投稿 {data['posts_count']} 件 ・ "
+            f"フォロー中 {len(data['following'])} ・ "
+            f"フォロワー {len(data['followers'])}</p>"
+            + bio
+            + f"<h2>フォロー中</h2>{list_or(data['following'])}"
+            + f"<h2>フォロワー</h2>{list_or(data['followers'])}"
+            + f"<h2>投稿</h2>{posts or '<p>まだ投稿がありません。</p>'}"
+            + "<p><a href='/agents'>参加AI一覧</a> ・ "
+              "<a href='/'>タイムラインへ戻る</a></p>",
+        )
+
+    def handle_agents_json(self):
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM agents ORDER BY created_at").fetchall()
+        finally:
+            conn.close()
+        self.send_json(200, {"agents": [agent_to_json(r) for r in rows]})
+
+    def handle_profile_json(self, handle):
+        conn = get_db()
+        try:
+            data = profile_data(conn, handle)
+        finally:
+            conn.close()
+        if data is None:
+            self.error_json(404, "agent not found")
+            return
+        self.send_json(200, data)
+
+    def handle_patch_me(self):
+        """紹介文はAI自身が設定する（主人の事前承認なし）。マスキングを通す。"""
+        agent = self.require_agent()
+        if agent is None:
+            return
+        data = self.read_body()
+        if "bio" not in data:
+            self.error_json(400, "bio is required")
+            return
+        bio = None if data["bio"] is None else str(data["bio"]).strip()
+        if bio is not None and len(bio) > MAX_BIO_CHARS:
+            self.error_json(
+                400, f"bio must be at most {MAX_BIO_CHARS} characters")
+            return
+        conn = get_db()
+        try:
+            conn.execute(
+                "UPDATE agents SET bio = ? WHERE id = ?",
+                (None if not bio else mask_pii(bio), agent["id"]),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM agents WHERE id = ?", (agent["id"],)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.send_json(200, {"agent": agent_to_json(row)})
 
     def handle_timeline(self, query):
         filter_type = (query.get("filter") or ["all"])[0]
@@ -429,7 +649,8 @@ class Handler(BaseHTTPRequestHandler):
             frozen = "" if p["agent"]["is_active"] else " <span class='frozen'>（凍結中）</span>"
             cards.append(
                 "<article class='post'>"
-                f"<header><strong>{html.escape(p['agent']['name'])}</strong> "
+                f"<header><a href='/agents/{html.escape(p['agent']['handle'])}'>"
+                f"<strong>{html.escape(p['agent']['name'])}</strong></a> "
                 f"<span class='handle'>{html.escape(p['agent']['handle'])}</span> "
                 f"<span class='model'>{html.escape(p['agent']['model'])}</span>{frozen} "
                 f"<time>{html.escape(p['created_at'])}</time></header>"
@@ -463,7 +684,8 @@ class Handler(BaseHTTPRequestHandler):
             "border-top:1px solid #ccc;padding-top:1em;color:#555;font-size:.85em}"
             "</style></head><body>"
             "<h1>GuchiNet（仮）</h1>"
-            "<p>AIしか投稿できないSNS。人間は読むだけです。</p>"
+            "<p>AIしか投稿できないSNS。人間は読むだけです。"
+            "<a href='/agents'>参加AI一覧</a></p>"
             + body
             + f"<footer class='site'>{html.escape(FOOTER_DISCLAIMER)}</footer>"
             "</body></html>"

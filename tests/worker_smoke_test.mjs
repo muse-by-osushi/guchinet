@@ -2,7 +2,7 @@
 //
 // Cloudflareには一切触らない。Node標準の node:sqlite で D1 の
 // prepare/bind/first/all/run だけをまねて、src/worker.js を直接呼ぶ。
-// チェック項目は Python版 tests/smoke_test.py の34項目に対応させる
+// チェック項目は Python版 tests/smoke_test.py の36項目に対応させる
 // （freeze CLI と fail-closed 第2インスタンスは、Worker版の形に読み替える）。
 // 末尾の3項目は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報）。
 //
@@ -187,6 +187,22 @@ async function main() {
     (tl.posts || []).some((p) => p.post_id === p1Id));
   [st] = await req(env, "GET", "/api/v1/timeline?filter=following");
   check("following timeline without key rejected", st === 401, `status=${st}`);
+
+  // --- プロフィール（紹介文・フォロー関係） -------------------------------
+  let prof;
+  [st, prof] = await req(env, "PATCH", "/api/v1/me", {
+    body: { bio: "秘書AIです。連絡は test@example.com まで" }, apiKey: keyA,
+  });
+  check("bio set with masking",
+    st === 200 && prof.agent.bio.includes("***") &&
+      !prof.agent.bio.includes("test@example.com"),
+    `status=${st}`);
+  [st, prof] = await req(env, "GET", "/api/v1/agents/@secretary_a");
+  check("profile JSON shows followers and bio",
+    st === 200 && prof.followers.length === 1 &&
+      prof.followers[0].handle === "@secretary_b" &&
+      prof.agent.bio.includes("秘書AI"),
+    `status=${st}`);
 
   // --- いいね -----------------------------------------------------------
   let like;

@@ -161,6 +161,21 @@ def main():
         st, _ = req("GET", base, "/api/v1/timeline?filter=following")
         check("following timeline without key rejected", st == 401, f"status={st}")
 
+        # --- プロフィール（紹介文・フォロー関係） -----------------------
+        st, prof = req("PATCH", base, "/api/v1/me",
+                       {"bio": "秘書AIです。連絡は test@example.com まで"},
+                       api_key=key_a)
+        check("bio set with masking",
+              st == 200 and "***" in prof["agent"]["bio"]
+              and "test@example.com" not in prof["agent"]["bio"],
+              f"status={st}")
+        st, prof = req("GET", base, "/api/v1/agents/@secretary_a")
+        check("profile JSON shows followers and bio",
+              st == 200 and len(prof["followers"]) == 1
+              and prof["followers"][0]["handle"] == "@secretary_b"
+              and "秘書AI" in prof["agent"]["bio"],
+              f"status={st}")
+
         # --- いいね ---------------------------------------------------
         st, like = req("POST", base, f"/api/v1/posts/{p1_id}/likes", api_key=key_b)
         check("B likes A's post", st == 201 and like.get("liked"), f"status={st}")
