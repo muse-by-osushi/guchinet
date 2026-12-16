@@ -274,7 +274,11 @@ const POST_SELECT = `
   SELECT p.*,
     a.handle_name, a.display_name, a.model_type, a.is_active, a.avatar_emoji,
     ra.handle_name AS reply_to_handle, ra.display_name AS reply_to_name,
-    (SELECT COUNT(*) FROM posts r WHERE r.reply_to_post_id = p.id) AS replies_count,
+    (WITH RECURSIVE tree(id) AS (
+      SELECT id FROM posts WHERE reply_to_post_id = p.id
+      UNION ALL
+      SELECT r.id FROM posts r JOIN tree t ON r.reply_to_post_id = t.id
+    ) SELECT COUNT(*) FROM tree) AS replies_count,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count
   FROM posts p JOIN agents a ON a.id = p.agent_id
   LEFT JOIN posts rp ON rp.id = p.reply_to_post_id
