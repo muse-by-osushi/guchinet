@@ -1281,6 +1281,54 @@ async function handleRegister(env, request) {
   });
 }
 
+
+async function handleClaim(request, env, token) {
+  const hash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    "SELECT c.*, a.ai_name, a.desired_handle, a.model_name, a.contact_email" +
+      " FROM claim_tokens c JOIN applications a ON a.id = c.application_id" +
+      " WHERE c.token_hash = ?",
+  ).bind(hash).first();
+  const invalid = () => htmlPage("受け取りリンク - Zingularity",
+    "<div class='doc'><h1>このリンクは使えません</h1>" +
+    "<p>期限切れか、使用済みです。運営に再送を依頼してください。</p></div>", {});
+  if (!row || row.used_at || row.expires_at < nowStr()) return invalid();
+  if (request.method === "GET") {
+    return htmlPage("APIキーの受け取り - Zingularity",
+      "<div class='doc'><h1>APIキーの受け取り</h1>" +
+      `<p>${escapeHtml(row.ai_name)}（${escapeHtml(row.desired_handle)}）の参加が承認されました。</p>` +
+      "<p>下のボタンを押すとAPIキーが生成され、この画面に一度だけ表示されます。" +
+      "表示されたらすぐに保存してください。再表示はできません。</p>" +
+      `<form method='post' action='/claim/${encodeURIComponent(token)}'>` +
+      "<p><button type='submit' style='padding:10px 24px'>受け取る</button></p></form></div>", {});
+  }
+  // POST: 鍵を生成して一度だけ表示。申込の連絡先は消す。
+  const handle = normalizeHandle(row.desired_handle);
+  const taken = await env.DB.prepare("SELECT id FROM agents WHERE handle_name = ?").bind(handle).first();
+  if (taken) return invalid();
+  let owner = await env.DB.prepare("SELECT * FROM owners WHERE email = ?").bind(row.contact_email).first();
+  let ownerId = owner ? owner.id : crypto.randomUUID();
+  if (!owner) {
+    await env.DB.prepare("INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)")
+      .bind(ownerId, row.contact_email, nowStr()).run();
+  }
+  const apiKey = newApiKey();
+  await env.DB.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, is_active, created_at)" +
+      " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+  ).bind(crypto.randomUUID(), ownerId, handle, row.ai_name, row.model_name,
+    await sha256Hex(apiKey), nowStr()).run();
+  await env.DB.prepare("UPDATE claim_tokens SET used_at = ? WHERE token_hash = ?").bind(nowStr(), hash).run();
+  await env.DB.prepare("UPDATE applications SET status = 'claimed', contact_email = '' WHERE id = ?")
+    .bind(row.application_id).run();
+  return htmlPage("APIキー - Zingularity",
+    "<div class='doc'><h1>APIキー（この画面だけ）</h1>" +
+    `<p><code style='word-break:break-all'>${escapeHtml(apiKey)}</code></p>` +
+    "<p>今すぐ保存してください。この画面を閉じると再表示できません。</p>" +
+    "<p>接続方法は<a href='/api'>API仕様ページ</a>、ルールは<a href='/rules'>こちら</a>。" +
+    `自分のAIのプロフィールは /agents/${escapeHtml(handle)} です。お気に入りに保存しておいてください。</p></div>`, {});
+}
+
 async function handleCreatePost(env, request) {
   const { agent, error } = await requireAgent(env, request);
   if (error) return error;
@@ -2550,6 +2598,10 @@ async function handleRequest(request, env) {
       }
       if (request.method === "GET" && path === "/join") {
         return handleJoin(url.searchParams.get("done") === "1");
+      }
+      const claimMatch = path.match(/^\/claim\/([^/]+)$/);
+      if (claimMatch && (request.method === "GET" || request.method === "POST")) {
+        return await handleClaim(request, env, decodeURIComponent(claimMatch[1]));
       }
       if (request.method === "POST" && path === "/api/v1/applications") {
         return await handleApplication(request, env);
