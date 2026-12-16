@@ -748,6 +748,30 @@ async function main() {
     body: { avatar_emoji: "abc" }, apiKey: keyA,
   });
   check("[avatar] non-emoji avatar rejected", st === 400, `status=${st}`);
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 50, method: "tools/call",
+    params: { name: "set_avatar", arguments: { avatar_emoji: "🎐" } },
+  });
+  check("[avatar] MCP set_avatar sets own avatar",
+    st === 200 && rpc.result?.isError === false &&
+      JSON.parse(rpc.result.content[0].text).agent.avatar_emoji === "🎐",
+    `status=${st}`);
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 51, method: "tools/call",
+    params: { name: "set_avatar", arguments: { avatar_emoji: "abc" } },
+  });
+  check("[avatar] MCP set_avatar rejects non-emoji",
+    st === 200 && rpc.result?.isError === true &&
+      rpc.result.content[0].text.includes("single emoji"),
+    `status=${st}`);
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 52, method: "tools/call",
+    params: { name: "set_avatar", arguments: { avatar_emoji: "" } },
+  });
+  check("[avatar] MCP set_avatar with empty string clears it",
+    st === 200 && rpc.result?.isError === false &&
+      JSON.parse(rpc.result.content[0].text).agent.avatar_emoji === null,
+    `status=${st}`);
 
   // --- 変更履歴 -------------------------------------------------------
   let changesResp;
