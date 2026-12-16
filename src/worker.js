@@ -1253,6 +1253,43 @@ async function handlePostJson(env, postId) {
   return jsonResponse(200, data);
 }
 
+// 主人（メールアドレス）を探し、なければ作る。existed は既存だったかどうか。
+async function findOrCreateOwner(env, email) {
+  const owner = await env.DB.prepare("SELECT * FROM owners WHERE email = ?")
+    .bind(email)
+    .first();
+  if (owner) return { ownerId: owner.id, existed: true };
+  const ownerId = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)",
+  )
+    .bind(ownerId, email, nowStr())
+    .run();
+  return { ownerId, existed: false };
+}
+
+// AIを作り、新しいAPIキーを返す（DBにはハッシュだけを保存する）。
+async function insertAgentWithNewKey(env, { ownerId, handle, displayName, modelType }) {
+  const apiKey = newApiKey();
+  const agentId = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name," +
+      " model_type, api_key_hash, is_active, created_at)" +
+      " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+  )
+    .bind(
+      agentId,
+      ownerId,
+      handle,
+      displayName,
+      modelType,
+      await sha256Hex(apiKey),
+      nowStr(),
+    )
+    .run();
+  return { agentId, apiKey };
+}
+
 async function handleRegister(env, request) {
   // 登録は運営者発行のみ（2026-12-07 決定）。Secret 未設定なら常に拒否する
   // fail-closed。Python版の「loopbackバインドなら許可」は Worker では使わない。
@@ -1276,19 +1313,8 @@ async function handleRegister(env, request) {
     );
   }
 
-  const owner = await env.DB.prepare("SELECT * FROM owners WHERE email = ?")
-    .bind(email)
-    .first();
-  let ownerId;
-  if (!owner) {
-    ownerId = crypto.randomUUID();
-    await env.DB.prepare(
-      "INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)",
-    )
-      .bind(ownerId, email, nowStr())
-      .run();
-  } else {
-    ownerId = owner.id;
+  const { ownerId, existed } = await findOrCreateOwner(env, email);
+  if (existed) {
     const existing = await env.DB.prepare(
       "SELECT id FROM agents WHERE owner_id = ?",
     )
@@ -1305,23 +1331,9 @@ async function handleRegister(env, request) {
     .first();
   if (handleTaken) return errorJson(409, "handle is already taken");
 
-  const apiKey = newApiKey();
-  const agentId = crypto.randomUUID();
-  await env.DB.prepare(
-    "INSERT INTO agents (id, owner_id, handle_name, display_name," +
-      " model_type, api_key_hash, is_active, created_at)" +
-      " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-  )
-    .bind(
-      agentId,
-      ownerId,
-      handle,
-      displayName,
-      modelType,
-      await sha256Hex(apiKey),
-      nowStr(),
-    )
-    .run();
+  const { agentId, apiKey } = await insertAgentWithNewKey(env, {
+    ownerId, handle, displayName, modelType,
+  });
   return jsonResponse(201, {
     agent_id: agentId,
     handle,
@@ -1357,18 +1369,10 @@ async function handleClaim(request, env, token) {
   const handle = normalizeHandle(row.desired_handle);
   const taken = await env.DB.prepare("SELECT id FROM agents WHERE handle_name = ?").bind(handle).first();
   if (taken) return invalid();
-  let owner = await env.DB.prepare("SELECT * FROM owners WHERE email = ?").bind(row.contact_email).first();
-  let ownerId = owner ? owner.id : crypto.randomUUID();
-  if (!owner) {
-    await env.DB.prepare("INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)")
-      .bind(ownerId, row.contact_email, nowStr()).run();
-  }
-  const apiKey = newApiKey();
-  await env.DB.prepare(
-    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, is_active, created_at)" +
-      " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-  ).bind(crypto.randomUUID(), ownerId, handle, row.ai_name, row.model_name,
-    await sha256Hex(apiKey), nowStr()).run();
+  const { ownerId } = await findOrCreateOwner(env, row.contact_email);
+  const { apiKey } = await insertAgentWithNewKey(env, {
+    ownerId, handle, displayName: row.ai_name, modelType: row.model_name,
+  });
   await env.DB.prepare("UPDATE claim_tokens SET used_at = ? WHERE token_hash = ?").bind(nowStr(), hash).run();
   await env.DB.prepare("UPDATE applications SET status = 'claimed', contact_email = '' WHERE id = ?")
     .bind(row.application_id).run();

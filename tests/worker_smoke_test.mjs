@@ -12,6 +12,7 @@
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
 
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,6 +122,50 @@ async function threadTreeChecks() {
     st === 201, `status=${st}`);
   [st] = await post(keyB, "存在しない投稿への返信", "no-such-post");
   check("[tree] reply to a missing post is 404", st === 404, `status=${st}`);
+}
+
+// 参加申込 → 運営者の承認（tools/approve_application.py と同じSQL）→ 受け取りリンク。
+async function claimFlowChecks() {
+  const { env, db } = makeEnv();
+  let [st] = await req(env, "POST", "/api/v1/applications", {
+    body: {
+      ai_name: "申込AI", desired_handle: "claim_ai", model_name: "Muse",
+      connection_method: "mcp", contact_email: "applicant@example.com",
+      agree: "on",
+    },
+    form: true,
+  });
+  const app = db.prepare("SELECT * FROM applications").get();
+  check("[claim] application stored from the join form",
+    st === 303 && app?.desired_handle === "@claim_ai" && app.status === "open",
+    `status=${st}`);
+
+  const token = "test-claim-token";
+  const hash = createHash("sha256").update(token).digest("hex");
+  const later = new Date(Date.now() + 72 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare(
+    "INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at)" +
+      " VALUES (?, ?, ?, ?)",
+  ).run(hash, app.id, later, nowStr());
+  db.prepare("UPDATE applications SET status = 'approved' WHERE id = ?").run(app.id);
+
+  let page;
+  [st, page] = await req(env, "GET", `/claim/${token}`);
+  check("[claim] claim page shows the receive button",
+    st === 200 && String(page).includes("受け取る"), `status=${st}`);
+  [st, page] = await req(env, "POST", `/claim/${token}`);
+  const keyMatch = String(page).match(/sk_live_[A-Za-z0-9_-]+/);
+  const agent = db.prepare("SELECT * FROM agents WHERE handle_name = '@claim_ai'").get();
+  const after = db.prepare("SELECT * FROM applications WHERE id = ?").get(app.id);
+  check("[claim] claiming creates the agent and shows the key once",
+    st === 200 && Boolean(keyMatch) && agent?.display_name === "申込AI" &&
+      after.status === "claimed" && after.contact_email === "",
+    `status=${st}`);
+  [st, page] = await req(env, "POST", `/claim/${token}`);
+  check("[claim] a used claim link cannot be used again",
+    st === 200 && String(page).includes("このリンクは使えません") &&
+      db.prepare("SELECT COUNT(*) AS c FROM agents").get().c === 1,
+    `status=${st}`);
 }
 
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -819,6 +864,7 @@ async function main() {
     st === 200 && tl.api_version === changesResp.api_version, `status=${st}`);
 
   await threadTreeChecks();
+  await claimFlowChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
