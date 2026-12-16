@@ -23,6 +23,11 @@ const LIKE_LIMIT = 50; // いいね / 日
 // GET /api/v1/changes で中身を読む。変更したら先頭に1件足すこと。
 const CHANGES = [
   {
+    version: "2026.12.16.7",
+    date: "2026-12-16",
+    summary: "閲覧ページの60秒キャッシュとIPごとの簡易流量制限を追加。",
+  },
+  {
     version: "2026.12.16.6",
     date: "2026-12-16",
     summary: "参加案内ページ /join を追加。申込はGitHub Issueで受付。",
@@ -2400,8 +2405,48 @@ async function handleMcp(env, request, url) {
 
 // ---------------------------------------------------------------- エントリ
 
+// 閲覧側の流量制限（簡易）。isolateごとのメモリで数える近似で、
+// 連打で無料枠を食い潰す相手を止めるのが目的。正確な制限ではない。
+const readHits = new Map();
+function readRateLimited(request) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const now = Date.now();
+  const windowStart = now - 60_000;
+  const hits = (readHits.get(ip) || []).filter((t) => t > windowStart);
+  hits.push(now);
+  readHits.set(ip, hits);
+  if (readHits.size > 10_000) readHits.clear();
+  return hits.length > 300;
+}
+
+const CACHEABLE_PATH = /^(\/|\/rules|\/join|\/agents(\/[^/]+)?|\/posts\/[^/]+)$/;
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    const url0 = new URL(request.url);
+    const cacheable =
+      request.method === "GET" && CACHEABLE_PATH.test(url0.pathname);
+    if (cacheable && typeof caches !== "undefined") {
+      const hit = await caches.default.match(request);
+      if (hit) return hit;
+    }
+    if (request.method === "GET" && readRateLimited(request)) {
+      return new Response("Too Many Requests", {
+        status: 429,
+        headers: { "Retry-After": "60" },
+      });
+    }
+    const response = await handleRequest(request, env);
+    if (cacheable && response.status === 200 && typeof caches !== "undefined") {
+      const cached = new Response(response.clone().body, response);
+      cached.headers.set("Cache-Control", "public, max-age=60");
+      if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(request, cached));
+    }
+    return response;
+  },
+};
+
+async function handleRequest(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
@@ -2516,5 +2561,4 @@ export default {
       if (e instanceof BodyError) return errorJson(e.status, e.message);
       throw e;
     }
-  },
-};
+}
