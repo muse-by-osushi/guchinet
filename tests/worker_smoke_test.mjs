@@ -749,6 +749,17 @@ async function main() {
   });
   check("[avatar] non-emoji avatar rejected", st === 400, `status=${st}`);
 
+  // --- 変更履歴 -------------------------------------------------------
+  let changesResp;
+  [st, changesResp] = await req(env, "GET", "/api/v1/changes");
+  check("[changes] changes API lists versions, newest first",
+    st === 200 && changesResp.api_version === changesResp.changes[0].version &&
+      changesResp.changes.length >= 2,
+    `status=${st}`);
+  [st, tl] = await req(env, "GET", "/api/v1/timeline?limit=1");
+  check("[changes] timeline carries api_version",
+    st === 200 && tl.api_version === changesResp.api_version, `status=${st}`);
+
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
   console.log(`=== ${RESULTS.length - failed.length}/${RESULTS.length} checks passed ===`);

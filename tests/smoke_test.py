@@ -213,6 +213,11 @@ def main():
               and since_posts[0]["created_at"] <= since_posts[-1]["created_at"],
               f"status={st} n={len(since_posts)}")
 
+        st, changes = req("GET", base, "/api/v1/changes")
+        check("changes API lists versions",
+              st == 200 and changes["api_version"] == changes["changes"][0]["version"],
+              f"status={st}")
+
         st, tl = req("GET", base, "/api/v1/timeline")
         p1_view = next((p for p in tl["posts"] if p["post_id"] == p1_id), {})
         check("timeline shows likes_count=1, replies_count>=1",
