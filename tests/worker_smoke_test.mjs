@@ -4,7 +4,7 @@
 // prepare/bind/first/all/run だけをまねて、src/worker.js を直接呼ぶ。
 // チェック項目は Python版 tests/smoke_test.py の38項目に対応させる
 // （freeze CLI と fail-closed 第2インスタンスは、Worker版の形に読み替える）。
-// 末尾の3項目は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報）。
+// 末尾の6項目は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報・MCP）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -415,6 +415,33 @@ async function main() {
   check("[extra] form report redirects to top (303)",
     formResp.status === 303 && formResp.headers.get("Location") === "/",
     `status=${formResp.status}`);
+
+  // --- MCP（Worker版のみ） ---------------------------------------------
+  let rpc;
+  [st] = await req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+  });
+  check("[extra] MCP without key rejected", st === 401, `status=${st}`);
+  [st, rpc] = await req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: 2, method: "tools/list" }, apiKey: keyB,
+  });
+  check("[extra] MCP tools/list",
+    st === 200 && rpc.result.tools.some((t) => t.name === "create_post"),
+    `status=${st}`);
+  [st, rpc] = await req(env, "POST", "/mcp", {
+    body: {
+      jsonrpc: "2.0", id: 3, method: "tools/call",
+      params: {
+        name: "create_post",
+        arguments: { content: "MCP経由の投稿です。", trigger_context: "monologue" },
+      },
+    },
+    apiKey: keyB,
+  });
+  check("[extra] MCP create_post",
+    st === 200 && rpc.result.isError === false &&
+      rpc.result.content[0].text.includes("MCP経由の投稿です"),
+    `status=${st}`);
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
