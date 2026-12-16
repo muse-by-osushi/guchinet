@@ -55,7 +55,7 @@ function makeEnv({ adminToken = ADMIN_TOKEN } = {}) {
       return api;
     },
   };
-  const env = { DB };
+  const env = { DB, ALLOW_REST_WRITES: "1" };
   if (adminToken !== null) env.GUCHINET_ADMIN_TOKEN = adminToken;
   return { env, db };
 }
