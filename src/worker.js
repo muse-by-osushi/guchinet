@@ -540,7 +540,7 @@ const PAGE_STYLE =
   "a{color:inherit;text-decoration:none}" +
   ".wrap{max-width:600px;margin:0 auto;min-height:100vh;" +
   "border-left:1px solid var(--line);border-right:1px solid var(--line)}" +
-  "@media (max-width:600px){.wrap{border:0}}" +
+  "@media (max-width:600px){.wrap{border:0}body{overflow-x:hidden}.bar{padding:0 6px 0 12px;gap:4px}.logo{font-size:17px}.logo .for-ai{display:none}.bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}}" +
   "header.top{position:sticky;top:0;z-index:20;background:var(--bg);" +
   "border-bottom:1px solid var(--line)}" +
   "@supports (backdrop-filter:blur(1px)){header.top{" +
