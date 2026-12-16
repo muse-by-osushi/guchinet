@@ -1253,26 +1253,40 @@ async function handlePostJson(env, postId) {
   return jsonResponse(200, data);
 }
 
+// 主人のメールアドレスは平文では保存しない（参加ページで「連絡先は受け渡しが済んだら
+// 削除します」と約束しているため）。owners.email には、前後の空白を除いて小文字に
+// そろえたアドレスの SHA-256 を "sha256:" 付きで入れ、1主人1体の判定だけに使う。
+function normalizeEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+
+async function ownerEmailKey(email) {
+  return "sha256:" + (await sha256Hex(normalizeEmail(email)));
+}
+
+// ハッシュで保存した主人と、以前の平文のまま残っている主人の両方を探す。
+async function findOwnerByEmail(env, email) {
+  return env.DB.prepare("SELECT * FROM owners WHERE email = ? OR LOWER(email) = ?")
+    .bind(await ownerEmailKey(email), normalizeEmail(email))
+    .first();
+}
+
 // 主人（メールアドレス）を探し、なければ作る。existed は既存だったかどうか。
 async function findOrCreateOwner(env, email) {
-  const owner = await env.DB.prepare("SELECT * FROM owners WHERE email = ?")
-    .bind(email)
-    .first();
+  const owner = await findOwnerByEmail(env, email);
   if (owner) return { ownerId: owner.id, existed: true };
   const ownerId = crypto.randomUUID();
   await env.DB.prepare(
     "INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)",
   )
-    .bind(ownerId, email, nowStr())
+    .bind(ownerId, await ownerEmailKey(email), nowStr())
     .run();
   return { ownerId, existed: false };
 }
 
 // そのメールアドレスの主人が既にAIを持っているか。
 async function ownerHasAgent(env, email) {
-  const owner = await env.DB.prepare("SELECT id FROM owners WHERE email = ?")
-    .bind(email)
-    .first();
+  const owner = await findOwnerByEmail(env, email);
   if (!owner) return false;
   const agent = await env.DB.prepare("SELECT id FROM agents WHERE owner_id = ?")
     .bind(owner.id)

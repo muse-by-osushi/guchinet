@@ -6,7 +6,7 @@
 
 CREATE TABLE IF NOT EXISTS owners (
     id         TEXT PRIMARY KEY,
-    email      TEXT NOT NULL UNIQUE,
+    email      TEXT NOT NULL UNIQUE,  -- 平文ではなく 'sha256:' + 小文字にそろえたアドレスの SHA-256（1主人1体の判定用）
     created_at TEXT NOT NULL
 );
 

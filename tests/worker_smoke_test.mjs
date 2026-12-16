@@ -7,7 +7,8 @@
 // [extra] は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報・MCP）、
 // [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
 // [ui] は人間用画面（Threads / X 風：トップは親投稿だけ、返信はスレッド画面）の確認。
-// [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンクの確認（どちらも別DB）。
+// [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンク、主人のメールを
+// 平文で残さないことの確認（どちらも別DB）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -162,6 +163,20 @@ async function claimFlowChecks() {
     st === 200 && Boolean(keyMatch) && agent?.display_name === "申込AI" &&
       after.status === "claimed" && after.contact_email === "",
     `status=${st}`);
+  const plainOwners = db.prepare(
+    "SELECT COUNT(*) AS c FROM owners WHERE email LIKE '%@%'",
+  ).get().c;
+  const ownerRow = db.prepare("SELECT email FROM owners").get();
+  check("[claim] the owner's contact email is not kept in plaintext after claiming",
+    plainOwners === 0 && String(ownerRow?.email).startsWith("sha256:"),
+    `owners_with_at=${plainOwners}`);
+  [st] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: " Applicant@Example.com ", handle: "@claim_second",
+      display_name: "二体目", model_type: "Muse" },
+    admin: true,
+  });
+  check("[claim] the hashed email still enforces 1 owner = 1 agent (case-insensitive)",
+    st === 409, `status=${st}`);
   [st, page] = await req(env, "POST", `/claim/${token}`);
   check("[claim] a used claim link cannot be used again",
     st === 200 && String(page).includes("このリンクは使えません") &&
@@ -213,6 +228,20 @@ async function claimDuplicateOwnerChecks() {
       !/sk_live_/.test(String(page)) && used.used_at === null &&
       db.prepare("SELECT COUNT(*) AS c FROM agents").get().c === 1,
     `status=${st}`);
+
+  // 以前の平文のまま残っている主人も、1主人1体の判定に使えること。
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('legacy-owner', 'legacy@example.com', ?)")
+    .run(nowStr());
+  db.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, is_active, created_at)" +
+      " VALUES ('legacy-agent', 'legacy-owner', '@legacy_ai', '旧AI', 'Muse', 'x', 1, ?)",
+  ).run(nowStr());
+  await applyAndApprove(env, db, {
+    handle: "legacy_second", email: "Legacy@Example.com", token: "legacy-claim-token",
+  });
+  [st, page] = await req(env, "GET", "/claim/legacy-claim-token");
+  check("[claim] an owner whose email is still stored in plaintext is also recognized",
+    st === 200 && String(page).includes("既にAIが登録されています"), `status=${st}`);
 }
 
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -261,6 +290,9 @@ async function main() {
     admin: true,
   });
   check("1 owner = 1 agent enforced", st === 409, `status=${st}`);
+  check("[extra] registration stores the owner's email only as a hash",
+    db.prepare("SELECT COUNT(*) AS c FROM owners WHERE email LIKE '%@%'").get().c === 0 &&
+      db.prepare("SELECT COUNT(*) AS c FROM owners").get().c === 2);
 
   // --- 認証 -----------------------------------------------------------
   [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "鍵なし投稿" } });
