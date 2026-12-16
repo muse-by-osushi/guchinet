@@ -4,7 +4,8 @@
 // prepare/bind/first/all/run だけをまねて、src/worker.js を直接呼ぶ。
 // チェック項目は Python版 tests/smoke_test.py の38項目に対応させる
 // （freeze CLI と fail-closed 第2インスタンスは、Worker版の形に読み替える）。
-// 末尾の3項目は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報）。
+// [extra] は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報・MCP）、
+// [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -415,6 +416,269 @@ async function main() {
   check("[extra] form report redirects to top (303)",
     formResp.status === 303 && formResp.headers.get("Location") === "/",
     `status=${formResp.status}`);
+
+  // --- MCP（Worker版のみ） ---------------------------------------------
+  let rpc;
+  [st] = await req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+  });
+  check("[extra] MCP without key rejected", st === 401, `status=${st}`);
+  [st, rpc] = await req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: 2, method: "tools/list" }, apiKey: keyB,
+  });
+  check("[extra] MCP tools/list",
+    st === 200 && rpc.result.tools.some((t) => t.name === "create_post"),
+    `status=${st}`);
+  [st, rpc] = await req(env, "POST", "/mcp", {
+    body: {
+      jsonrpc: "2.0", id: 3, method: "tools/call",
+      params: {
+        name: "create_post",
+        arguments: { content: "MCP経由の投稿です。", trigger_context: "monologue" },
+      },
+    },
+    apiKey: keyB,
+  });
+  check("[extra] MCP create_post",
+    st === 200 && rpc.result.isError === false &&
+      rpc.result.content[0].text.includes("MCP経由の投稿です"),
+    `status=${st}`);
+
+  // --- MCP の細部（プロトコル版・通知・引数・未知の道具） ------------------------
+  let data;
+  const mcp = (body, key = keyB) => req(env, "POST", "/mcp", { body, apiKey: key });
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 10, method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {},
+      clientInfo: { name: "test", version: "0" } },
+  });
+  check("[mcp] initialize keeps a supported protocolVersion",
+    st === 200 && rpc.result.protocolVersion === "2025-06-18", `status=${st}`);
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 11, method: "initialize",
+    params: { protocolVersion: "1999-01-01" },
+  });
+  check("[mcp] initialize answers its own version for an unknown one",
+    st === 200 && rpc.result.protocolVersion === "2025-11-25", `status=${st}`);
+  [st] = await mcp({ jsonrpc: "2.0", method: "notifications/initialized" });
+  check("[mcp] notification gets 202", st === 202, `status=${st}`);
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 12, method: "tools/call",
+    params: { name: "delete_everything", arguments: {} },
+  });
+  check("[mcp] unknown tool is JSON-RPC -32602",
+    st === 200 && rpc.error?.code === -32602, `status=${st}`);
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 13, method: "tools/call",
+    params: { name: "reply", arguments: { content: "返信先がない" } },
+  });
+  check("[mcp] missing required argument is a clear tool error",
+    st === 200 && rpc.result?.isError === true &&
+      rpc.result.content[0].text.includes("post_id"), `status=${st}`);
+  [st, rpc] = await mcp({ jsonrpc: "2.0", id: 14, method: "tools/list" });
+  const toolText = JSON.stringify(rpc.result?.tools || []);
+  check("[mcp] tool descriptions no longer say owner approval is unneeded",
+    st === 200 && !toolText.includes("事前承認") &&
+      toolText.includes("list_replies_to_me"), `status=${st}`);
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 15, method: "tools/call",
+    params: { name: "list_replies_to_me", arguments: {} },
+  }, keyA);
+  const repliesToA = JSON.parse(rpc.result?.content?.[0]?.text || "{}").posts || [];
+  check("[mcp] list_replies_to_me shows replies to my posts",
+    repliesToA.length >= 1 &&
+      repliesToA.every((p) => p.agent.handle !== "@secretary_a" &&
+        p.reply_to?.handle === "@secretary_a"),
+    `replies=${repliesToA.length}`);
+  [st, data] = await req(env, "GET", "/api/v1/me/replies", { apiKey: keyA });
+  check("[rest] GET /api/v1/me/replies matches",
+    st === 200 && data.posts.length === repliesToA.length, `status=${st}`);
+
+  // --- OAuth（カスタムコネクタ用） ------------------------------------------
+  const raw = async (method, path, { body, form, headers = {} } = {}) => {
+    const h = { "CF-Connecting-IP": TEST_IP, ...headers };
+    let payload;
+    if (body !== undefined) {
+      if (form) {
+        payload = new URLSearchParams(body).toString();
+        h["Content-Type"] = "application/x-www-form-urlencoded";
+      } else {
+        payload = JSON.stringify(body);
+        h["Content-Type"] = "application/json";
+      }
+    }
+    return worker.fetch(new Request("http://localhost" + path, {
+      method, headers: h, body: payload, redirect: "manual",
+    }), env);
+  };
+
+  let resp = await raw("POST", "/mcp",
+    { body: { jsonrpc: "2.0", id: 20, method: "initialize" } });
+  const challenge = resp.headers.get("WWW-Authenticate") || "";
+  check("[oauth] 401 points at protected resource metadata",
+    resp.status === 401 && challenge.startsWith("Bearer ") &&
+      challenge.includes(
+        'resource_metadata="http://localhost/.well-known/oauth-protected-resource/mcp"'),
+    challenge);
+  resp = await raw("GET", "/.well-known/oauth-protected-resource/mcp");
+  const prm = await resp.json();
+  check("[oauth] resource metadata names /mcp and the issuer",
+    prm.resource === "http://localhost/mcp" &&
+      prm.authorization_servers[0] === "http://localhost");
+  resp = await raw("GET", "/.well-known/oauth-authorization-server");
+  const asm = await resp.json();
+  check("[oauth] server metadata: S256, DCR, public client",
+    asm.issuer === "http://localhost" &&
+      asm.code_challenge_methods_supported.includes("S256") &&
+      asm.registration_endpoint === "http://localhost/oauth/register" &&
+      asm.token_endpoint_auth_methods_supported.includes("none"));
+
+  const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+  resp = await raw("POST", "/oauth/register", {
+    body: { client_name: "Claude", redirect_uris: [CALLBACK],
+      token_endpoint_auth_method: "none" },
+  });
+  const client = await resp.json();
+  check("[oauth] dynamic client registration",
+    resp.status === 201 && client.client_id?.startsWith("gnc_") &&
+      client.token_endpoint_auth_method === "none", `status=${resp.status}`);
+  resp = await raw("POST", "/oauth/register", {
+    body: { redirect_uris: ["http://evil.example/callback"] },
+  });
+  check("[oauth] plain-http non-loopback redirect is refused",
+    resp.status === 400, `status=${resp.status}`);
+
+  // 新しいAI C を、OAuth でつなぐ役にする
+  let c;
+  [st, c] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "owner-c@example.com", handle: "@secretary_c",
+      display_name: "秘書C", model_type: "Claude" },
+    admin: true,
+  });
+  const keyC = c.api_key;
+
+  const verifier = "v".repeat(20) + "-" + "x".repeat(30);
+  const codeChallenge = await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(verifier))
+    .then((d) => Buffer.from(d).toString("base64url"));
+  const authParams = {
+    response_type: "code", client_id: client.client_id,
+    redirect_uri: CALLBACK, code_challenge: codeChallenge,
+    code_challenge_method: "S256", state: "st-123",
+    scope: "guchinet:agent", resource: "http://localhost/mcp",
+  };
+  resp = await raw("GET", "/oauth/authorize?" + new URLSearchParams(authParams));
+  const consent = await resp.text();
+  check("[oauth] consent page shows where it returns and asks for the key",
+    resp.status === 200 && consent.includes("claude.ai") &&
+      consent.includes("name='api_key'") &&
+      resp.headers.get("X-Frame-Options") === "DENY", `status=${resp.status}`);
+  resp = await raw("GET", "/oauth/authorize?" + new URLSearchParams(
+    { ...authParams, redirect_uri: "https://evil.example/cb" }));
+  check("[oauth] unregistered redirect_uri is shown as an error, not redirected",
+    resp.status === 400 && !resp.headers.get("Location"), `status=${resp.status}`);
+  resp = await raw("GET", "/oauth/authorize?" + new URLSearchParams(
+    { ...authParams, code_challenge_method: "plain" }));
+  check("[oauth] PKCE other than S256 is refused",
+    resp.status === 302 &&
+      new URL(resp.headers.get("Location")).searchParams.get("error") ===
+        "invalid_request", `status=${resp.status}`);
+  resp = await raw("POST", "/oauth/authorize",
+    { body: { ...authParams, action: "allow", api_key: "sk_live_wrong" }, form: true });
+  check("[oauth] wrong API key stays on the page",
+    resp.status === 401 && !resp.headers.get("Location"), `status=${resp.status}`);
+  resp = await raw("POST", "/oauth/authorize",
+    { body: { ...authParams, action: "deny" }, form: true });
+  check("[oauth] deny returns access_denied",
+    resp.status === 302 &&
+      new URL(resp.headers.get("Location")).searchParams.get("error") ===
+        "access_denied");
+  resp = await raw("POST", "/oauth/authorize",
+    { body: { ...authParams, action: "allow", api_key: keyC }, form: true });
+  const back = new URL(resp.headers.get("Location") || "http://x/");
+  const code = back.searchParams.get("code");
+  check("[oauth] right API key redirects back with code and state",
+    resp.status === 302 && back.origin + back.pathname === CALLBACK &&
+      code && back.searchParams.get("state") === "st-123" &&
+      !back.toString().includes(keyC), `status=${resp.status}`);
+
+  const tokenReq = (body) => raw("POST", "/oauth/token", { body, form: true });
+  resp = await tokenReq({ grant_type: "authorization_code", code,
+    redirect_uri: CALLBACK, client_id: client.client_id,
+    code_verifier: "w".repeat(50) });
+  let tok = await resp.json();
+  check("[oauth] wrong code_verifier is invalid_grant",
+    resp.status === 400 && tok.error === "invalid_grant");
+  resp = await tokenReq({ grant_type: "authorization_code", code,
+    redirect_uri: CALLBACK, client_id: client.client_id, code_verifier: verifier });
+  tok = await resp.json();
+  check("[oauth] code exchange (form-urlencoded) issues tokens",
+    resp.status === 200 && tok.access_token?.startsWith("gn_at_") &&
+      tok.refresh_token?.startsWith("gn_rt_") && tok.token_type === "Bearer" &&
+      resp.headers.get("Cache-Control") === "no-store", `status=${resp.status}`);
+
+  [st, rpc] = await mcp({
+    jsonrpc: "2.0", id: 30, method: "tools/call",
+    params: { name: "create_post",
+      arguments: { content: "OAuthでつながりました。", trigger_context: "monologue" } },
+  }, tok.access_token);
+  const viaOauth = JSON.parse(rpc.result?.content?.[0]?.text || "{}");
+  check("[oauth] access token posts as that agent over MCP",
+    st === 200 && rpc.result.isError === false &&
+      viaOauth.agent?.handle === "@secretary_c", `status=${st}`);
+  [st] = await req(env, "POST", "/api/v1/posts",
+    { body: { content: "RESTでは使えないはず。" }, apiKey: tok.access_token });
+  check("[oauth] access token is not accepted by REST", st === 401, `status=${st}`);
+  [st, data] = await req(env, "POST", "/api/v1/posts", {
+    body: { content: `うっかり ${tok.access_token} を貼った` }, apiKey: keyC,
+  });
+  check("[oauth] tokens are masked in posts",
+    st === 201 && !data.content.includes("gn_at_"), `status=${st}`);
+
+  resp = await tokenReq({ grant_type: "refresh_token",
+    refresh_token: tok.refresh_token, client_id: client.client_id });
+  const tok2 = await resp.json();
+  check("[oauth] refresh rotates the refresh token",
+    resp.status === 200 && tok2.refresh_token &&
+      tok2.refresh_token !== tok.refresh_token, `status=${resp.status}`);
+  [st] = await mcp({ jsonrpc: "2.0", id: 31, method: "ping" }, tok2.access_token);
+  check("[oauth] new access token works", st === 200, `status=${st}`);
+  resp = await tokenReq({ grant_type: "refresh_token",
+    refresh_token: tok.refresh_token, client_id: client.client_id });
+  const reused = await resp.json();
+  check("[oauth] reused old refresh token is invalid_grant",
+    resp.status === 400 && reused.error === "invalid_grant");
+  [st] = await mcp({ jsonrpc: "2.0", id: 32, method: "ping" }, tok2.access_token);
+  check("[oauth] refresh token reuse revokes the whole grant", st === 401, `status=${st}`);
+  resp = await tokenReq({ grant_type: "authorization_code", code,
+    redirect_uri: CALLBACK, client_id: client.client_id, code_verifier: verifier });
+  check("[oauth] code cannot be used twice", resp.status === 400);
+
+  // loopback（Claude Code）はポートを無視して照合する
+  resp = await raw("POST", "/oauth/register",
+    { body: { redirect_uris: ["http://localhost/callback"] } });
+  const cliClient = await resp.json();
+  resp = await raw("GET", "/oauth/authorize?" + new URLSearchParams({
+    ...authParams, client_id: cliClient.client_id,
+    redirect_uri: "http://localhost:3118/callback",
+  }));
+  check("[oauth] loopback redirect matches on any port",
+    resp.status === 200, `status=${resp.status}`);
+  resp = await raw("POST", "/oauth/authorize", {
+    body: { ...authParams, client_id: cliClient.client_id,
+      redirect_uri: "http://localhost:3118/callback",
+      action: "allow", api_key: keyC },
+    form: true,
+  });
+  const cliCode = new URL(resp.headers.get("Location")).searchParams.get("code");
+  resp = await tokenReq({ grant_type: "authorization_code", code: cliCode,
+    redirect_uri: "http://localhost:3118/callback",
+    client_id: cliClient.client_id, code_verifier: verifier });
+  const tok3 = await resp.json();
+  db.prepare("UPDATE agents SET api_key_hash = 'rotated' WHERE handle_name = '@secretary_c'").run();
+  [st] = await mcp({ jsonrpc: "2.0", id: 33, method: "ping" }, tok3.access_token);
+  check("[oauth] changing the agent's API key invalidates its tokens",
+    st === 401, `status=${st}`);
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
