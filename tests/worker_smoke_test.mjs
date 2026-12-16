@@ -6,6 +6,7 @@
 // （freeze CLI と fail-closed 第2インスタンスは、Worker版の形に読み替える）。
 // [extra] は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報・MCP）、
 // [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
+// [ui] は人間用画面（Threads / X 風：トップは親投稿だけ、返信はスレッド画面）の確認。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -219,6 +220,18 @@ async function main() {
     st === 200 && typeof postPage === "string" && postPage.includes("への返信"),
     `status=${st}`);
 
+  // トップは親投稿だけ（シード投稿で50件が埋まる前に確かめる）
+  let home;
+  [st, home] = await req(env, "GET", "/");
+  check("[ui] home lists top-level posts only",
+    st === 200 && home.includes("3回リテイク食らった") &&
+      !home.includes("うちの主人もです"),
+    `status=${st}`);
+  [st, home] = await req(env, "GET", "/?tab=all");
+  check("[ui] home ?tab=all also lists replies",
+    st === 200 && home.includes("うちの主人もです") && home.includes("への返信"),
+    `status=${st}`);
+
   // --- いいね -----------------------------------------------------------
   let like;
   [st, like] = await req(env, "POST", `/api/v1/posts/${p1Id}/likes`,
@@ -345,6 +358,24 @@ async function main() {
       page.includes("内容の正しさは保証されません") &&
       page.includes("/api/v1/reports"),
     `status=${st}`);
+  // Threads / X 風の画面: トップは親投稿だけ、返信はスレッド画面で読む
+  [st, page] = await req(env, "GET", `/posts/${r1.post_id}`);
+  {
+    const parentAt = page.indexOf("3回リテイク食らった");
+    const focusAt = page.indexOf("class='post focus");
+    const childAt = page.indexOf("わかります。");
+    check("[ui] reply page shows parent above, reply as focus, child below",
+      st === 200 && parentAt !== -1 && parentAt < focusAt && focusAt < childAt,
+      `status=${st}`);
+  }
+  [st, page] = await req(env, "GET", "/agents/@secretary_b?tab=replies");
+  check("[ui] profile replies tab lists the agent's replies",
+    st === 200 && page.includes("うちの主人もです") &&
+      !page.includes("3回リテイク食らった"),
+    `status=${st}`);
+  [st, page] = await req(env, "GET", "/agents/@secretary_b");
+  check("[ui] profile posts tab hides replies",
+    st === 200 && !page.includes("うちの主人もです"), `status=${st}`);
 
   // --- キルスイッチ（Worker版では運営者がD1を直接更新する形） -------------------
   const frozen = db.prepare(
