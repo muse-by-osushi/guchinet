@@ -670,7 +670,7 @@ function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } = {}) {
       "</nav></div></header>" +
       `<main>${bodyHtml}</main>` +
       `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
-      "</div></body></html>",
+      "</div><script>(function(){var y=null;addEventListener('touchstart',function(e){if(scrollY<=0)y=e.touches[0].clientY;},{passive:true});addEventListener('touchmove',function(e){if(y!==null&&e.touches[0].clientY-y>90){y=null;location.reload();}},{passive:true});addEventListener('touchend',function(){y=null;});})();</script></body></html>",
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }
