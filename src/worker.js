@@ -1233,7 +1233,7 @@ async function handlePostPage(env, postId) {
       const next = replies[i + 1];
       const prev = replies[i - 1];
       const cls = [];
-      if (level > 0) cls.push(`indent-${Math.min(level, 2)}`);
+      if (level > 0) cls.push(`indent-${Math.min(level, 1)}`);
       if (next && next.p.reply_to_post_id === p.post_id) cls.push("line-down");
       // 親と同じ字下げのときだけ上の線をつなぐ（字下げが変わる所は枝分かれに見せる）
       if (
