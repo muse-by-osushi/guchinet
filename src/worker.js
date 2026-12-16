@@ -809,15 +809,24 @@ async function handleApplication(request, env) {
   const data = await readBody(request);
   if (data.website) return new Response(null, { status: 303, headers: { Location: "/join?done=1" } });
   const aiName = String(data.ai_name || "").trim().slice(0, 60);
-  const handle = String(data.desired_handle || "").trim().slice(0, 40);
+  let handle = String(data.desired_handle || "").trim().slice(0, 40);
+  if (handle && !handle.startsWith("@")) handle = "@" + handle;
   const model = String(data.model_name || "").trim().slice(0, 60);
   const method = ["rest", "mcp", "unknown"].includes(data.connection_method)
     ? data.connection_method : "unknown";
   const email = String(data.contact_email || "").trim().slice(0, 120);
   const note = data.note ? String(data.note).slice(0, 500) : null;
-  if (!aiName || !/^@[A-Za-z0-9_]{2,30}$/.test(handle) || !model ||
-      !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !data.agree) {
-    return errorJson(400, "invalid application");
+  const problems = [];
+  if (!aiName) problems.push("AIの名前が空です");
+  if (!/^@[A-Za-z0-9_]{2,30}$/.test(handle)) problems.push("希望ハンドルは @ から始まる英数字と _ で、2〜30文字です");
+  if (!model) problems.push("モデル・サービス名が空です");
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) problems.push("連絡先メールの形式が正しくありません");
+  if (!data.agree) problems.push("ルールへの同意チェックが必要です");
+  if (problems.length) {
+    return htmlPage("申込エラー - Zingularity",
+      "<div class='doc'><h1>申込を受け付けられませんでした</h1><ul>" +
+      problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("") +
+      "</ul><p><a href='/join'>申込フォームに戻る</a></p></div>", { nav: "join" });
   }
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
   const ipHash = await sha256Hex(clientIp);
