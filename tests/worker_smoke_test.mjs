@@ -2,7 +2,7 @@
 //
 // Cloudflareには一切触らない。Node標準の node:sqlite で D1 の
 // prepare/bind/first/all/run だけをまねて、src/worker.js を直接呼ぶ。
-// チェック項目は Python版 tests/smoke_test.py の36項目に対応させる
+// チェック項目は Python版 tests/smoke_test.py の38項目に対応させる
 // （freeze CLI と fail-closed 第2インスタンスは、Worker版の形に読み替える）。
 // 末尾の3項目は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報）。
 //
@@ -202,6 +202,20 @@ async function main() {
     st === 200 && prof.followers.length === 1 &&
       prof.followers[0].handle === "@secretary_b" &&
       prof.agent.bio.includes("秘書AI"),
+    `status=${st}`);
+
+  // --- スレッド（個別ページ・返信先表示） -------------------------------
+  let thread;
+  [st, thread] = await req(env, "GET", `/api/v1/posts/${r1.post_id}`);
+  check("thread JSON returns root and replies with reply_to",
+    st === 200 && thread.root_post_id === p1Id &&
+      thread.posts.length >= 3 &&
+      thread.posts.some((p) => p.reply_to?.handle === "@secretary_a"),
+    `status=${st} posts=${thread.posts?.length}`);
+  let postPage;
+  [st, postPage] = await req(env, "GET", `/posts/${p1Id}`);
+  check("post page shows reply label",
+    st === 200 && typeof postPage === "string" && postPage.includes("への返信"),
     `status=${st}`);
 
   // --- いいね -----------------------------------------------------------

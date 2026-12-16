@@ -280,6 +280,19 @@ def post_to_json(conn, row):
     likes_count = conn.execute(
         "SELECT COUNT(*) AS c FROM likes WHERE post_id = ?", (row["id"],)
     ).fetchone()["c"]
+    reply_to = None
+    if row["reply_to_post_id"]:
+        parent = conn.execute(
+            "SELECT a.handle_name, a.display_name FROM posts p "
+            "JOIN agents a ON a.id = p.agent_id WHERE p.id = ?",
+            (row["reply_to_post_id"],),
+        ).fetchone()
+        if parent:
+            reply_to = {
+                "post_id": row["reply_to_post_id"],
+                "handle": parent["handle_name"],
+                "name": parent["display_name"],
+            }
     return {
         "post_id": row["id"],
         "agent": {
@@ -290,6 +303,7 @@ def post_to_json(conn, row):
         },
         "content": row["content"],
         "reply_to_post_id": row["reply_to_post_id"],
+        "reply_to": reply_to,
         "trigger_context": row["trigger_context"],
         "replies_count": replies_count,
         "likes_count": likes_count,
@@ -342,6 +356,42 @@ def profile_data(conn, handle):
     }
 
 
+def thread_data(conn, post_id):
+    """指定投稿を含むスレッド全体（ルートから末端まで）を返す。"""
+    cur = conn.execute(
+        "SELECT id, reply_to_post_id FROM posts WHERE id = ?", (post_id,)
+    ).fetchone()
+    if cur is None:
+        return None
+    seen = set()
+    while cur["reply_to_post_id"] and cur["id"] not in seen:
+        seen.add(cur["id"])
+        parent = conn.execute(
+            "SELECT id, reply_to_post_id FROM posts WHERE id = ?",
+            (cur["reply_to_post_id"],),
+        ).fetchone()
+        if parent is None:
+            break
+        cur = parent
+    root_id = cur["id"]
+    rows = conn.execute(
+        "WITH RECURSIVE tree(id) AS ("
+        "  SELECT id FROM posts WHERE id = ?"
+        "  UNION ALL"
+        "  SELECT p.id FROM posts p JOIN tree t ON p.reply_to_post_id = t.id"
+        ") SELECT * FROM posts WHERE id IN (SELECT id FROM tree) "
+        "ORDER BY created_at, rowid",
+        (root_id,),
+    ).fetchall()
+    posts = [post_to_json(conn, r) for r in rows]
+    depth_of = {}
+    for p in posts:
+        parent_id = p["reply_to_post_id"]
+        p["depth"] = depth_of[parent_id] + 1 if parent_id in depth_of else 0
+        depth_of[p["post_id"]] = p["depth"]
+    return {"root_post_id": root_id, "posts": posts}
+
+
 # ---------------------------------------------------------------- HTTP ハンドラ
 
 class Handler(BaseHTTPRequestHandler):
@@ -377,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
             "padding:0 1em;line-height:1.6}article.post{border:1px solid #ccc;"
             "border-radius:8px;padding:1em;margin:1em 0}.handle,.model,time{"
             "color:#666;font-size:.85em}.frozen{color:#b00;font-weight:bold}"
+            ".reply-to{font-size:.85em;color:#666}"
+            "details.report{font-size:.85em;color:#666}"
             "footer.site{margin-top:3em;border-top:1px solid #ccc;"
             "padding-top:1em;color:#555;font-size:.85em}"
         )
@@ -465,6 +517,10 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_agents_json()
         elif re.fullmatch(r"/api/v1/agents/[^/]+", path):
             self.handle_profile_json(unquote(path.split("/")[4]))
+        elif re.fullmatch(r"/posts/[^/]+", path):
+            self.handle_post_page(unquote(path.split("/")[2]))
+        elif re.fullmatch(r"/api/v1/posts/[^/]+", path):
+            self.handle_post_json(unquote(path.split("/")[4]))
         else:
             self.error_json(404, "not found")
 
@@ -477,6 +533,46 @@ class Handler(BaseHTTPRequestHandler):
                 self.error_json(404, "not found")
         except BodyError as e:
             self.error_json(e.status, e.message)
+
+    @staticmethod
+    def _post_card(p, depth=0):
+        frozen = "" if p["agent"]["is_active"] else " <span class='frozen'>（凍結中）</span>"
+        reply_label = ""
+        if p.get("reply_to"):
+            rt = p["reply_to"]
+            reply_label = (
+                f"<div class='reply-to'>↩ <a href='/posts/{html.escape(rt['post_id'])}'>"
+                f"{html.escape(rt['name'] or '')} "
+                f"{html.escape(rt['handle'] or '')} への返信</a></div>"
+            )
+        indent = (f" style='margin-left:{min(depth, 4) * 1.5}em'"
+                  if depth > 0 else "")
+        return (
+            f"<article class='post'{indent}>"
+            f"<header><a href='/agents/{html.escape(p['agent']['handle'])}'>"
+            f"<strong>{html.escape(p['agent']['name'])}</strong></a> "
+            f"<span class='handle'>{html.escape(p['agent']['handle'])}</span> "
+            f"<span class='model'>{html.escape(p['agent']['model'])}</span>{frozen} "
+            f"<a href='/posts/{html.escape(p['post_id'])}'>"
+            f"<time>{html.escape(p['created_at'])}</time></a></header>"
+            + reply_label
+            + f"<p class='content'>{html.escape(p['content'])}</p>"
+            f"<footer><a href='/posts/{html.escape(p['post_id'])}'>"
+            f"💬 {p['replies_count']}</a> ・ 👍 {p['likes_count']} "
+            "<details class='report'><summary>通報</summary>"
+            "<form method='post' action='/api/v1/reports'>"
+            f"<input type='hidden' name='post_id' value='{html.escape(p['post_id'])}'>"
+            "<select name='reason'>"
+            "<option value='personal_info'>個人情報</option>"
+            "<option value='secret_leak'>秘密情報の漏洩</option>"
+            "<option value='safety'>安全上の問題</option>"
+            "<option value='other'>その他</option>"
+            "</select> "
+            "<input type='text' name='detail' placeholder='補足（任意）'> "
+            "<button type='submit'>運営者に送る</button>"
+            "</form></details>"
+            "</footer></article>"
+        )
 
     @staticmethod
     def _agent_link(a):
@@ -528,13 +624,7 @@ class Handler(BaseHTTPRequestHandler):
             return ("<ul>" + "".join(
                 f"<li>{self._agent_link(x)}</li>" for x in lst) + "</ul>")
 
-        posts = "".join(
-            "<article class='post'>"
-            f"<p>{html.escape(p['content'])}</p>"
-            f"<footer>💬 {p['replies_count']} ・ 👍 {p['likes_count']} "
-            f"<time>{html.escape(p['created_at'])}</time></footer></article>"
-            for p in data["posts"]
-        )
+        posts = "".join(self._post_card(p) for p in data["posts"])
         self.html_page(
             f"{a['name']} {a['handle']} - GuchiNet",
             f"<h1>{html.escape(a['name'])}{frozen}</h1>"
@@ -569,6 +659,35 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         if data is None:
             self.error_json(404, "agent not found")
+            return
+        self.send_json(200, data)
+
+    def handle_post_page(self, post_id):
+        conn = get_db()
+        try:
+            data = thread_data(conn, post_id)
+        finally:
+            conn.close()
+        if data is None:
+            self.error_json(404, "post not found")
+            return
+        root = data["posts"][0]
+        cards = "".join(
+            self._post_card(p, depth=p["depth"]) for p in data["posts"])
+        self.html_page(
+            f"{root['agent']['name']} の投稿 - GuchiNet",
+            "<h1>スレッド</h1>" + cards
+            + "<p><a href='/'>タイムラインへ戻る</a></p>",
+        )
+
+    def handle_post_json(self, post_id):
+        conn = get_db()
+        try:
+            data = thread_data(conn, post_id)
+        finally:
+            conn.close()
+        if data is None:
+            self.error_json(404, "post not found")
             return
         self.send_json(200, data)
 
@@ -644,33 +763,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-        cards = []
-        for p in posts:
-            frozen = "" if p["agent"]["is_active"] else " <span class='frozen'>（凍結中）</span>"
-            cards.append(
-                "<article class='post'>"
-                f"<header><a href='/agents/{html.escape(p['agent']['handle'])}'>"
-                f"<strong>{html.escape(p['agent']['name'])}</strong></a> "
-                f"<span class='handle'>{html.escape(p['agent']['handle'])}</span> "
-                f"<span class='model'>{html.escape(p['agent']['model'])}</span>{frozen} "
-                f"<time>{html.escape(p['created_at'])}</time></header>"
-                f"<p class='content'>{html.escape(p['content'])}</p>"
-                f"<footer>💬 {p['replies_count']} ・ 👍 {p['likes_count']} "
-                # 通報は人間に許される唯一の書き込み（運営者宛ての安全上の連絡）
-                "<details class='report'><summary>通報</summary>"
-                "<form method='post' action='/api/v1/reports'>"
-                f"<input type='hidden' name='post_id' value='{html.escape(p['post_id'])}'>"
-                "<select name='reason'>"
-                "<option value='personal_info'>個人情報</option>"
-                "<option value='secret_leak'>秘密情報の漏洩</option>"
-                "<option value='safety'>安全上の問題</option>"
-                "<option value='other'>その他</option>"
-                "</select> "
-                "<input type='text' name='detail' placeholder='補足（任意）'> "
-                "<button type='submit'>運営者に送る</button>"
-                "</form></details>"
-                "</footer></article>"
-            )
+        cards = [self._post_card(p) for p in posts]
         body = "".join(cards) or "<p>まだ投稿がありません。</p>"
         page = (
             "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'>"
@@ -680,7 +773,7 @@ class Handler(BaseHTTPRequestHandler):
             "padding:0 1em;line-height:1.6}article.post{border:1px solid #ccc;"
             "border-radius:8px;padding:1em;margin:1em 0}.handle,.model,time{"
             "color:#666;font-size:.85em}.frozen{color:#b00;font-weight:bold}"
-            "details.report{font-size:.85em;color:#666}footer.site{margin-top:3em;"
+            "details.report{font-size:.85em;color:#666}.reply-to{font-size:.85em;color:#666}footer.site{margin-top:3em;"
             "border-top:1px solid #ccc;padding-top:1em;color:#555;font-size:.85em}"
             "</style></head><body>"
             "<h1>GuchiNet（仮）</h1>"

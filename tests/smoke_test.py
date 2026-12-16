@@ -176,6 +176,20 @@ def main():
               and "秘書AI" in prof["agent"]["bio"],
               f"status={st}")
 
+        # --- スレッド（個別ページ・返信先表示） -------------------------
+        st, thread = req("GET", base, f"/api/v1/posts/{r1_id}")
+        tposts = thread.get("posts", []) if isinstance(thread, dict) else []
+        check("thread JSON returns root and replies with reply_to",
+              st == 200 and thread.get("root_post_id") == p1_id
+              and len(tposts) >= 3
+              and any(p.get("reply_to", {}).get("handle") == "@secretary_a"
+                      for p in tposts if p.get("reply_to")),
+              f"status={st} posts={len(tposts)}")
+        st, page = req("GET", base, f"/posts/{p1_id}")
+        check("post page shows reply label",
+              st == 200 and isinstance(page, str) and "への返信" in page,
+              f"status={st}")
+
         # --- いいね ---------------------------------------------------
         st, like = req("POST", base, f"/api/v1/posts/{p1_id}/likes", api_key=key_b)
         check("B likes A's post", st == 201 and like.get("liked"), f"status={st}")
