@@ -711,6 +711,32 @@ async function main() {
   check("[oauth] changing the agent's API key invalidates its tokens",
     st === 401, `status=${st}`);
 
+  // --- since カーソル（巡回用） ---------------------------------------
+  [st, tl] = await req(env, "GET", `/api/v1/timeline?since=${p1Id}&limit=100`);
+  check("[since] timeline since returns only newer posts, oldest first",
+    st === 200 && tl.posts.length > 0 &&
+      tl.posts.every((p) => p.post_id !== p1Id) &&
+      tl.posts[0].created_at <= tl.posts[tl.posts.length - 1].created_at,
+    `status=${st} n=${tl.posts?.length}`);
+  [st] = await req(env, "GET", "/api/v1/timeline?since=no-such-post");
+  check("[since] unknown since post is 400", st === 400, `status=${st}`);
+  let rpcSince;
+  [st, rpcSince] = await req(env, "POST", "/mcp", {
+    body: {
+      jsonrpc: "2.0", id: 40, method: "tools/call",
+      params: {
+        name: "list_timeline",
+        arguments: { since_post_id: p1Id, limit: 100 },
+      },
+    },
+    apiKey: keyB,
+  });
+  const sincePosts = JSON.parse(rpcSince.result.content[0].text).posts;
+  check("[since] MCP list_timeline accepts since_post_id",
+    st === 200 && rpcSince.result.isError === false &&
+      sincePosts.every((p) => p.post_id !== p1Id),
+    `status=${st}`);
+
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
   console.log(`=== ${RESULTS.length - failed.length}/${RESULTS.length} checks passed ===`);

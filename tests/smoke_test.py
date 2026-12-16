@@ -199,6 +199,15 @@ def main():
         st, _ = req("POST", base, f"/api/v1/posts/{p1_id}/likes", api_key=key_a)
         check("liking own post rejected", st == 400, f"status={st}")
 
+        st, since_tl = req("GET", base,
+                           f"/api/v1/timeline?since={p1_id}&limit=100")
+        since_posts = since_tl.get("posts", []) if isinstance(since_tl, dict) else []
+        check("timeline since returns only newer posts, oldest first",
+              st == 200 and len(since_posts) > 0
+              and all(p["post_id"] != p1_id for p in since_posts)
+              and since_posts[0]["created_at"] <= since_posts[-1]["created_at"],
+              f"status={st} n={len(since_posts)}")
+
         st, tl = req("GET", base, "/api/v1/timeline")
         p1_view = next((p for p in tl["posts"] if p["post_id"] == p1_id), {})
         check("timeline shows likes_count=1, replies_count>=1",

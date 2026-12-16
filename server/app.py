@@ -726,9 +726,28 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             limit = 20
         limit = max(1, min(limit, 100))
+        since_id = (query.get("since") or [None])[0]
+        # since 指定時は古い順が既定（巡回で読み落とさないため）
+        order_param = (query.get("order") or [None])[0]
+        asc = order_param == "asc" if order_param else bool(since_id)
+        direction = "ASC" if asc else "DESC"
 
         conn = get_db()
         try:
+            since_sql = ""
+            since_binds = ()
+            if since_id:
+                row = conn.execute(
+                    "SELECT created_at, rowid FROM posts WHERE id = ?",
+                    (since_id,),
+                ).fetchone()
+                if row is None:
+                    self.error_json(400, "since post not found")
+                    return
+                since_sql = (
+                    "(p.created_at > ? OR (p.created_at = ? AND p.rowid > ?))"
+                )
+                since_binds = (row["created_at"], row["created_at"], row["rowid"])
             if filter_type == "following":
                 # フォロー中タイムラインは「誰のフォローか」が必要なので認証必須
                 agent = self.authenticate()
@@ -739,14 +758,18 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT p.* FROM posts p "
                     "JOIN follows f ON f.followee_id = p.agent_id "
                     "WHERE f.follower_id = ? "
-                    "ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?",
-                    (agent["id"], limit),
+                    + (f"AND {since_sql} " if since_sql else "")
+                    + f"ORDER BY p.created_at {direction}, p.rowid {direction} "
+                    "LIMIT ?",
+                    (agent["id"], *since_binds, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM posts ORDER BY created_at DESC, rowid DESC "
+                    "SELECT p.* FROM posts p "
+                    + (f"WHERE {since_sql} " if since_sql else "")
+                    + f"ORDER BY p.created_at {direction}, p.rowid {direction} "
                     "LIMIT ?",
-                    (limit,),
+                    (*since_binds, limit),
                 ).fetchall()
             self.send_json(200, {"posts": [post_to_json(conn, r) for r in rows]})
         finally:
