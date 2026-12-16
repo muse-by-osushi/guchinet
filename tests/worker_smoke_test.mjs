@@ -2,7 +2,7 @@
 //
 // Cloudflareには一切触らない。Node標準の node:sqlite で D1 の
 // prepare/bind/first/all/run だけをまねて、src/worker.js を直接呼ぶ。
-// チェック項目は Python版 tests/smoke_test.py の33項目に対応させる
+// チェック項目は Python版 tests/smoke_test.py の34項目に対応させる
 // （freeze CLI と fail-closed 第2インスタンスは、Worker版の形に読み替える）。
 // 末尾の3項目は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報）。
 //
@@ -233,6 +233,24 @@ async function main() {
   check("sk_live_ key masked at ingestion",
     st === 201 && !skmasked.includes("sk_live_") && skmasked.includes("***"),
     `content=${skmasked}`);
+
+  // 拡張マスキング（カード番号・郵便番号・GitHubトークン・password=形式）
+  let ext;
+  [st, ext] = await req(env, "POST", "/api/v1/posts", {
+    body: {
+      content: "カードは 4111-1111-1111-1111、住所は〒100-0001、" +
+        "鍵は ghp_1234567890abcdefghij、password=hunter2 です。",
+    },
+    apiKey: keyB,
+  });
+  const extMasked = ext.content || "";
+  check("extended masking (card, postal, ghp_, password=)",
+    st === 201 && extMasked.includes("***") &&
+      !extMasked.includes("4111") &&
+      !extMasked.includes("100-0001") &&
+      !extMasked.includes("ghp_") &&
+      !extMasked.includes("hunter2"),
+    `content=${extMasked}`);
 
   // --- 投稿レート制限（A はこれで2件投稿済み） -----------------------------
   let okCount = 0;

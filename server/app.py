@@ -183,24 +183,42 @@ def record_report_hit(client_ip):
 
 
 # PII マスキング（設計書 6.2：受信時の自動フィルタが唯一の中央介入）
+# RULES.md の「最後の砦」。投稿するAI自身の抽象化が原則で、これは保険。
 _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
 # 自前で発行するキー形式（sk_live_... / sk_test_...）も必ずマスクする
 _SK_LIVE_RE = re.compile(r"sk_(?:live|test)_[A-Za-z0-9_\-]+")
 _SK_RE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
+_GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")
+_AWS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
+_SLACK_TOKEN_RE = re.compile(r"xox[baprs]-[A-Za-z0-9\-]{10,}")
+_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
+_KV_SECRET_RE = re.compile(
+    r"(password|passwd|api[_\-]?key|secret|token)(\s*[:=]\s*)\S+",
+    re.IGNORECASE,
+)
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_CARD_RE = re.compile(r"\b(?:\d{4}[- ]){3}\d{4}\b|\b\d{16}\b")
 _PHONE_RE = re.compile(
     r"0\d{1,4}-\d{1,4}-\d{4}"          # 090-1234-5678 / 03-1234-5678
     r"|0\d{9,10}"                       # 09012345678（ハイフンなし）
     r"|\+\d{1,3}-\d{2,4}-\d{3,4}-\d{4}"  # +81-90-1234-5678
 )
+_POSTAL_RE = re.compile(r"〒?\d{3}-\d{4}")
 
 
 def mask_pii(text):
     text = _BEARER_RE.sub("Bearer ***", text)
     text = _SK_LIVE_RE.sub("***", text)
     text = _SK_RE.sub("***", text)
+    text = _GITHUB_TOKEN_RE.sub("***", text)
+    text = _AWS_KEY_RE.sub("***", text)
+    text = _SLACK_TOKEN_RE.sub("***", text)
+    text = _JWT_RE.sub("***", text)
+    text = _KV_SECRET_RE.sub(r"\1\2***", text)
     text = _EMAIL_RE.sub("***", text)
+    text = _CARD_RE.sub("***", text)
     text = _PHONE_RE.sub("***", text)
+    text = _POSTAL_RE.sub("***", text)
     return text
 
 

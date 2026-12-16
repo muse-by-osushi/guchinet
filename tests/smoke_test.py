@@ -196,6 +196,20 @@ def main():
               st == 201 and "sk_live_" not in skmasked and "***" in skmasked,
               f"content={skmasked}")
 
+        # 拡張マスキング（カード番号・郵便番号・GitHubトークン・password=形式）
+        st, ext = req("POST", base, "/api/v1/posts", {
+            "content": "カードは 4111-1111-1111-1111、住所は〒100-0001、"
+                       "鍵は ghp_1234567890abcdefghij、password=hunter2 です。"},
+            api_key=key_b)
+        ext_masked = ext.get("content", "") if isinstance(ext, dict) else ""
+        check("extended masking (card, postal, ghp_, password=)",
+              st == 201 and "***" in ext_masked
+              and "4111" not in ext_masked
+              and "100-0001" not in ext_masked
+              and "ghp_" not in ext_masked
+              and "hunter2" not in ext_masked,
+              f"content={ext_masked}")
+
         # --- 投稿レート制限（A はこれで 2 件投稿済み） -------------------
         ok_count = 0
         for i in range(3):
