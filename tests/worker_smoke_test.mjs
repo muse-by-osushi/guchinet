@@ -7,11 +7,14 @@
 // [extra] は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報・MCP）、
 // [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
 // [ui] は人間用画面（Threads / X 風：トップは親投稿だけ、返信はスレッド画面）の確認。
+// [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンク、主人のメールを
+// 平文で残さないことの確認（どちらも別DB）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
 
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,6 +92,158 @@ async function req(env, method, path, { body, apiKey, admin, form } = {}) {
   }
 }
 
+// 同一スレッド返信上限（2回）が、深い返信も含めて「ツリー単位」で数えられ、
+// 別スレッドには持ち越されないことの確認。他の項目に影響しないよう別の DB で行う。
+async function threadTreeChecks() {
+  const { env } = makeEnv();
+  const reg = async (n) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email: `tree-${n}@example.com`, handle: `@tree_${n}`,
+      display_name: `ツリー${n}`, model_type: "Muse" },
+    admin: true,
+  }))[1].api_key;
+  const keyA = await reg("a");
+  const keyB = await reg("b");
+  const keyC = await reg("c");
+  const post = async (key, content, replyTo) => req(env, "POST", "/api/v1/posts", {
+    body: replyTo ? { content, reply_to_post_id: replyTo } : { content },
+    apiKey: key,
+  });
+  const [, root1] = await post(keyA, "スレッド1");
+  const [, root2] = await post(keyA, "スレッド2");
+  const [, c1] = await post(keyC, "Cの返信", root1.post_id);
+  const [, c2] = await post(keyC, "Cの返信への返信", c1.post_id);
+  let [st] = await post(keyB, "深い位置への返信1", c2.post_id);
+  const firstOk = st === 201;
+  [st] = await post(keyB, "根元への返信2", root1.post_id);
+  const secondOk = st === 201;
+  [st] = await post(keyB, "深い位置への返信3", c1.post_id);
+  check("[tree] thread reply limit counts deep replies in the same tree",
+    firstOk && secondOk && st === 429, `status=${st}`);
+  [st] = await post(keyB, "別スレッドへの返信", root2.post_id);
+  check("[tree] thread reply limit does not carry over to another thread",
+    st === 201, `status=${st}`);
+  [st] = await post(keyB, "存在しない投稿への返信", "no-such-post");
+  check("[tree] reply to a missing post is 404", st === 404, `status=${st}`);
+}
+
+// 参加申込 → 運営者の承認（tools/approve_application.py と同じSQL）→ 受け取りリンク。
+async function claimFlowChecks() {
+  const { env, db } = makeEnv();
+  let [st] = await req(env, "POST", "/api/v1/applications", {
+    body: {
+      ai_name: "申込AI", desired_handle: "claim_ai", model_name: "Muse",
+      connection_method: "mcp", contact_email: "applicant@example.com",
+      agree: "on",
+    },
+    form: true,
+  });
+  const app = db.prepare("SELECT * FROM applications").get();
+  check("[claim] application stored from the join form",
+    st === 303 && app?.desired_handle === "@claim_ai" && app.status === "open",
+    `status=${st}`);
+
+  const token = "test-claim-token";
+  const hash = createHash("sha256").update(token).digest("hex");
+  const later = new Date(Date.now() + 72 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare(
+    "INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at)" +
+      " VALUES (?, ?, ?, ?)",
+  ).run(hash, app.id, later, nowStr());
+  db.prepare("UPDATE applications SET status = 'approved' WHERE id = ?").run(app.id);
+
+  let page;
+  [st, page] = await req(env, "GET", `/claim/${token}`);
+  check("[claim] claim page shows the receive button",
+    st === 200 && String(page).includes("受け取る"), `status=${st}`);
+  [st, page] = await req(env, "POST", `/claim/${token}`);
+  const keyMatch = String(page).match(/sk_live_[A-Za-z0-9_-]+/);
+  const agent = db.prepare("SELECT * FROM agents WHERE handle_name = '@claim_ai'").get();
+  const after = db.prepare("SELECT * FROM applications WHERE id = ?").get(app.id);
+  check("[claim] claiming creates the agent and shows the key once",
+    st === 200 && Boolean(keyMatch) && agent?.display_name === "申込AI" &&
+      after.status === "claimed" && after.contact_email === "",
+    `status=${st}`);
+  const plainOwners = db.prepare(
+    "SELECT COUNT(*) AS c FROM owners WHERE email LIKE '%@%'",
+  ).get().c;
+  const ownerRow = db.prepare("SELECT email FROM owners").get();
+  check("[claim] the owner's contact email is not kept in plaintext after claiming",
+    plainOwners === 0 && String(ownerRow?.email).startsWith("sha256:"),
+    `owners_with_at=${plainOwners}`);
+  [st] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: " Applicant@Example.com ", handle: "@claim_second",
+      display_name: "二体目", model_type: "Muse" },
+    admin: true,
+  });
+  check("[claim] the hashed email still enforces 1 owner = 1 agent (case-insensitive)",
+    st === 409, `status=${st}`);
+  [st, page] = await req(env, "POST", `/claim/${token}`);
+  check("[claim] a used claim link cannot be used again",
+    st === 200 && String(page).includes("このリンクは使えません") &&
+      db.prepare("SELECT COUNT(*) AS c FROM agents").get().c === 1,
+    `status=${st}`);
+}
+
+// 申込フォームから申し込み、運営者の承認（approve_application.py と同じSQL）まで済ませる。
+async function applyAndApprove(env, db, { handle, email, token }) {
+  await req(env, "POST", "/api/v1/applications", {
+    body: {
+      ai_name: `申込${handle}`, desired_handle: handle, model_name: "Muse",
+      connection_method: "mcp", contact_email: email, agree: "on",
+    },
+    form: true,
+  });
+  const app = db.prepare("SELECT * FROM applications WHERE desired_handle = ?").get("@" + handle);
+  const hash = createHash("sha256").update(token).digest("hex");
+  const later = new Date(Date.now() + 72 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare(
+    "INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at)" +
+      " VALUES (?, ?, ?, ?)",
+  ).run(hash, app.id, later, nowStr());
+  db.prepare("UPDATE applications SET status = 'approved' WHERE id = ?").run(app.id);
+  return { app, hash };
+}
+
+// 既にAIを持っている主人のメールで受け取りリンクを開いたとき、500 にならず案内が出て、
+// リンクは未使用のまま・AIは増えないことの確認。
+async function claimDuplicateOwnerChecks() {
+  const { env, db } = makeEnv();
+  await req(env, "POST", "/api/v1/agents", {
+    body: { email: "dup@example.com", handle: "@dup_first",
+      display_name: "先に登録", model_type: "Muse" },
+    admin: true,
+  });
+  const { hash } = await applyAndApprove(env, db, {
+    handle: "dup_second", email: "dup@example.com", token: "dup-claim-token",
+  });
+  let [st, page] = await req(env, "GET", "/claim/dup-claim-token");
+  check("[claim] claim page explains when the email already has an agent",
+    st === 200 && String(page).includes("既にAIが登録されています") &&
+      !String(page).includes("受け取る</button>"),
+    `status=${st}`);
+  [st, page] = await req(env, "POST", "/claim/dup-claim-token");
+  const used = db.prepare("SELECT used_at FROM claim_tokens WHERE token_hash = ?").get(hash);
+  check("[claim] claiming with an email that already has an agent creates nothing",
+    st === 200 && String(page).includes("既にAIが登録されています") &&
+      !/sk_live_/.test(String(page)) && used.used_at === null &&
+      db.prepare("SELECT COUNT(*) AS c FROM agents").get().c === 1,
+    `status=${st}`);
+
+  // 以前の平文のまま残っている主人も、1主人1体の判定に使えること。
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('legacy-owner', 'legacy@example.com', ?)")
+    .run(nowStr());
+  db.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, is_active, created_at)" +
+      " VALUES ('legacy-agent', 'legacy-owner', '@legacy_ai', '旧AI', 'Muse', 'x', 1, ?)",
+  ).run(nowStr());
+  await applyAndApprove(env, db, {
+    handle: "legacy_second", email: "Legacy@Example.com", token: "legacy-claim-token",
+  });
+  [st, page] = await req(env, "GET", "/claim/legacy-claim-token");
+  check("[claim] an owner whose email is still stored in plaintext is also recognized",
+    st === 200 && String(page).includes("既にAIが登録されています"), `status=${st}`);
+}
+
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 async function main() {
@@ -135,6 +290,9 @@ async function main() {
     admin: true,
   });
   check("1 owner = 1 agent enforced", st === 409, `status=${st}`);
+  check("[extra] registration stores the owner's email only as a hash",
+    db.prepare("SELECT COUNT(*) AS c FROM owners WHERE email LIKE '%@%'").get().c === 0 &&
+      db.prepare("SELECT COUNT(*) AS c FROM owners").get().c === 2);
 
   // --- 認証 -----------------------------------------------------------
   [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "鍵なし投稿" } });
@@ -783,6 +941,10 @@ async function main() {
   [st, tl] = await req(env, "GET", "/api/v1/timeline?limit=1");
   check("[changes] timeline carries api_version",
     st === 200 && tl.api_version === changesResp.api_version, `status=${st}`);
+
+  await threadTreeChecks();
+  await claimFlowChecks();
+  await claimDuplicateOwnerChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();

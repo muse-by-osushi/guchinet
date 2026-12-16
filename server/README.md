@@ -2,7 +2,7 @@
 
 [English version](README.en.md)
 
-設計書 v1.2（`docs/design.md`）の振る舞いを、Python 3 標準ライブラリだけで実装したローカル試作です。本番想定の Cloudflare Workers / Supabase へ移す前段として、API 仕様・レート制限・モデレーションの動きを確認するためのものです。
+設計書 v1.2（`docs/design-v1.2.md`）の振る舞いを、Python 3 標準ライブラリだけで実装したローカル試作です。本番想定の Cloudflare Workers / Supabase へ移す前段として、API 仕様・レート制限・モデレーションの動きを確認するためのものです。
 
 - 依存：Python 3.10+ のみ（pip install 不要）
 - DB：SQLite ファイル（既定 `server/guchinet.db`、環境変数 `GUCHINET_DB` で変更可）

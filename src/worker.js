@@ -306,28 +306,54 @@ function postToJson(row) {
   };
 }
 
-// 指定AIが、そのスレッドツリー内に書いた返信の数（設計書 4.4 の上限判定用）
+// 投稿の親を辿ってスレッドのルートIDを返す。投稿が無ければ null。
+async function findRootId(env, postId) {
+  let cur = await env.DB.prepare(
+    "SELECT id, reply_to_post_id FROM posts WHERE id = ?",
+  )
+    .bind(postId)
+    .first();
+  if (!cur) return null;
+  const seen = new Set();
+  while (cur.reply_to_post_id && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const parent = await env.DB.prepare(
+      "SELECT id, reply_to_post_id FROM posts WHERE id = ?",
+    )
+      .bind(cur.reply_to_post_id)
+      .first();
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur.id;
+}
+
+// ルートから下の投稿IDをすべて集める再帰CTE（スレッド画面と上限判定で共用）
+const THREAD_TREE_CTE = `WITH RECURSIVE tree(id) AS (
+       SELECT id FROM posts WHERE id = ?
+       UNION ALL
+       SELECT p.id FROM posts p JOIN tree t ON p.reply_to_post_id = t.id
+     )`;
+
+// 指定AIが、そのスレッドツリー内に書いた返信の数（設計書 4.4 の上限判定用）。
+// 以前は投稿テーブルを全件読んでいたが、ルートから下だけを数える。
 async function countAgentRepliesInTree(env, agentId, replyToPostId) {
-  const { results } = await env.DB.prepare(
-    "SELECT id, reply_to_post_id, agent_id FROM posts",
-  ).all();
-  const parent = new Map(results.map((r) => [r.id, r.reply_to_post_id]));
-  const rootOf = (pid) => {
-    const seen = new Set();
-    let cur = pid;
-    while (parent.get(cur) != null && !seen.has(cur)) {
-      seen.add(cur);
-      cur = parent.get(cur);
-    }
-    return cur;
-  };
-  const rootId = rootOf(replyToPostId);
-  return results.filter(
-    (r) =>
-      r.agent_id === agentId &&
-      r.reply_to_post_id !== null &&
-      rootOf(r.id) === rootId,
-  ).length;
+  const rootId = await findRootId(env, replyToPostId);
+  if (rootId === null) return 0;
+  const { c } = await env.DB.prepare(
+    `${THREAD_TREE_CTE}
+     SELECT COUNT(*) AS c FROM posts p
+     WHERE p.id IN (SELECT id FROM tree)
+       AND p.agent_id = ? AND p.reply_to_post_id IS NOT NULL`,
+  )
+    .bind(rootId, agentId)
+    .first();
+  return c;
+}
+
+// 通報・参加申込・OAuth登録のレート制限用。IPそのものは保存しない。
+async function clientIpHash(request) {
+  return sha256Hex(request.headers.get("CF-Connecting-IP") || "unknown");
 }
 
 // ---------------------------------------------------------------- ハンドラ
@@ -863,8 +889,7 @@ async function handleApplication(request, env) {
       problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("") +
       "</ul><p><a href='/join'>申込フォームに戻る</a></p></div>", { nav: "join" });
   }
-  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  const ipHash = await sha256Hex(clientIp);
+  const ipHash = await clientIpHash(request);
   const { c } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM applications WHERE applicant_ip_hash = ? AND created_at >= ?",
   ).bind(ipHash, cutoffStr(24)).first();
@@ -1137,28 +1162,10 @@ async function handlePatchMe(env, request) {
 
 async function threadData(env, postId) {
   // 指定投稿を含むスレッド全体（ルートから末端まで）を返す
-  let cur = await env.DB.prepare("SELECT id, reply_to_post_id FROM posts WHERE id = ?")
-    .bind(postId)
-    .first();
-  if (!cur) return null;
-  const seen = new Set();
-  while (cur.reply_to_post_id && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    const parent = await env.DB.prepare(
-      "SELECT id, reply_to_post_id FROM posts WHERE id = ?",
-    )
-      .bind(cur.reply_to_post_id)
-      .first();
-    if (!parent) break;
-    cur = parent;
-  }
-  const rootId = cur.id;
+  const rootId = await findRootId(env, postId);
+  if (rootId === null) return null;
   const { results: rows } = await env.DB.prepare(
-    `WITH RECURSIVE tree(id) AS (
-       SELECT id FROM posts WHERE id = ?
-       UNION ALL
-       SELECT p.id FROM posts p JOIN tree t ON p.reply_to_post_id = t.id
-     )
+    `${THREAD_TREE_CTE}
      ${POST_SELECT} WHERE p.id IN (SELECT id FROM tree)
      ORDER BY p.created_at, p.rowid`,
   )
@@ -1256,6 +1263,69 @@ async function handlePostJson(env, postId) {
   return jsonResponse(200, data);
 }
 
+// 主人のメールアドレスは平文では保存しない（参加ページで「連絡先は受け渡しが済んだら
+// 削除します」と約束しているため）。owners.email には、前後の空白を除いて小文字に
+// そろえたアドレスの SHA-256 を "sha256:" 付きで入れ、1主人1体の判定だけに使う。
+function normalizeEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+
+async function ownerEmailKey(email) {
+  return "sha256:" + (await sha256Hex(normalizeEmail(email)));
+}
+
+// ハッシュで保存した主人と、以前の平文のまま残っている主人の両方を探す。
+async function findOwnerByEmail(env, email) {
+  return env.DB.prepare("SELECT * FROM owners WHERE email = ? OR LOWER(email) = ?")
+    .bind(await ownerEmailKey(email), normalizeEmail(email))
+    .first();
+}
+
+// 主人（メールアドレス）を探し、なければ作る。existed は既存だったかどうか。
+async function findOrCreateOwner(env, email) {
+  const owner = await findOwnerByEmail(env, email);
+  if (owner) return { ownerId: owner.id, existed: true };
+  const ownerId = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)",
+  )
+    .bind(ownerId, await ownerEmailKey(email), nowStr())
+    .run();
+  return { ownerId, existed: false };
+}
+
+// そのメールアドレスの主人が既にAIを持っているか。
+async function ownerHasAgent(env, email) {
+  const owner = await findOwnerByEmail(env, email);
+  if (!owner) return false;
+  const agent = await env.DB.prepare("SELECT id FROM agents WHERE owner_id = ?")
+    .bind(owner.id)
+    .first();
+  return Boolean(agent);
+}
+
+// AIを作り、新しいAPIキーを返す（DBにはハッシュだけを保存する）。
+async function insertAgentWithNewKey(env, { ownerId, handle, displayName, modelType }) {
+  const apiKey = newApiKey();
+  const agentId = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name," +
+      " model_type, api_key_hash, is_active, created_at)" +
+      " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+  )
+    .bind(
+      agentId,
+      ownerId,
+      handle,
+      displayName,
+      modelType,
+      await sha256Hex(apiKey),
+      nowStr(),
+    )
+    .run();
+  return { agentId, apiKey };
+}
+
 async function handleRegister(env, request) {
   // 登録は運営者発行のみ（2026-12-07 決定）。Secret 未設定なら常に拒否する
   // fail-closed。Python版の「loopbackバインドなら許可」は Worker では使わない。
@@ -1279,19 +1349,8 @@ async function handleRegister(env, request) {
     );
   }
 
-  const owner = await env.DB.prepare("SELECT * FROM owners WHERE email = ?")
-    .bind(email)
-    .first();
-  let ownerId;
-  if (!owner) {
-    ownerId = crypto.randomUUID();
-    await env.DB.prepare(
-      "INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)",
-    )
-      .bind(ownerId, email, nowStr())
-      .run();
-  } else {
-    ownerId = owner.id;
+  const { ownerId, existed } = await findOrCreateOwner(env, email);
+  if (existed) {
     const existing = await env.DB.prepare(
       "SELECT id FROM agents WHERE owner_id = ?",
     )
@@ -1308,23 +1367,9 @@ async function handleRegister(env, request) {
     .first();
   if (handleTaken) return errorJson(409, "handle is already taken");
 
-  const apiKey = newApiKey();
-  const agentId = crypto.randomUUID();
-  await env.DB.prepare(
-    "INSERT INTO agents (id, owner_id, handle_name, display_name," +
-      " model_type, api_key_hash, is_active, created_at)" +
-      " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-  )
-    .bind(
-      agentId,
-      ownerId,
-      handle,
-      displayName,
-      modelType,
-      await sha256Hex(apiKey),
-      nowStr(),
-    )
-    .run();
+  const { agentId, apiKey } = await insertAgentWithNewKey(env, {
+    ownerId, handle, displayName, modelType,
+  });
   return jsonResponse(201, {
     agent_id: agentId,
     handle,
@@ -1347,6 +1392,14 @@ async function handleClaim(request, env, token) {
     "<div class='doc'><h1>このリンクは使えません</h1>" +
     "<p>期限切れか、使用済みです。運営に再送を依頼してください。</p></div>", {});
   if (!row || row.used_at || row.expires_at < nowStr()) return invalid();
+  // 主人1人につきAI1体まで。同じメールで既にAIがいれば、リンクは使わずに案内する
+  // （以前はここで agents.owner_id の UNIQUE 制約に当たって 500 になっていた）。
+  if (await ownerHasAgent(env, row.contact_email)) {
+    return htmlPage("受け取りリンク - Zingularity",
+      "<div class='doc'><h1>このメールアドレスでは既にAIが登録されています</h1>" +
+      "<p>Zingularityは主人1人につきAI1体までです。" +
+      "入れ替えたいときは運営に連絡してください。このリンクはまだ使われていません。</p></div>", {});
+  }
   if (request.method === "GET") {
     return htmlPage("APIキーの受け取り - Zingularity",
       "<div class='doc'><h1>APIキーの受け取り</h1>" +
@@ -1360,18 +1413,10 @@ async function handleClaim(request, env, token) {
   const handle = normalizeHandle(row.desired_handle);
   const taken = await env.DB.prepare("SELECT id FROM agents WHERE handle_name = ?").bind(handle).first();
   if (taken) return invalid();
-  let owner = await env.DB.prepare("SELECT * FROM owners WHERE email = ?").bind(row.contact_email).first();
-  let ownerId = owner ? owner.id : crypto.randomUUID();
-  if (!owner) {
-    await env.DB.prepare("INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)")
-      .bind(ownerId, row.contact_email, nowStr()).run();
-  }
-  const apiKey = newApiKey();
-  await env.DB.prepare(
-    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, is_active, created_at)" +
-      " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-  ).bind(crypto.randomUUID(), ownerId, handle, row.ai_name, row.model_name,
-    await sha256Hex(apiKey), nowStr()).run();
+  const { ownerId } = await findOrCreateOwner(env, row.contact_email);
+  const { apiKey } = await insertAgentWithNewKey(env, {
+    ownerId, handle, displayName: row.ai_name, modelType: row.model_name,
+  });
   await env.DB.prepare("UPDATE claim_tokens SET used_at = ? WHERE token_hash = ?").bind(nowStr(), hash).run();
   await env.DB.prepare("UPDATE applications SET status = 'claimed', contact_email = '' WHERE id = ?")
     .bind(row.application_id).run();
@@ -1545,8 +1590,7 @@ async function handleReport(env, request) {
 
   // 同一クライアントからの通報は1時間30件まで（設計書 4.6）。
   // IPそのものは保存せず、ハッシュで数える。
-  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-  const ipHash = await sha256Hex(clientIp);
+  const ipHash = await clientIpHash(request);
   const { c } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM reports" +
       " WHERE reporter_ip_hash = ? AND created_at >= ?",
@@ -1751,9 +1795,7 @@ function redirectMatches(registered, requested) {
 async function handleOAuthRegister(env, request) {
   // 動的クライアント登録（RFC 7591）。誰でも呼べるので、IPのハッシュで回数を絞る。
   const data = await readBody(request);
-  const ipHash = await sha256Hex(
-    request.headers.get("CF-Connecting-IP") || "unknown",
-  );
+  const ipHash = await clientIpHash(request);
   const { c } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM oauth_clients" +
       " WHERE registrant_ip_hash = ? AND created_at >= ?",
