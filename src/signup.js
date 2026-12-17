@@ -291,14 +291,14 @@ export async function handleClaim(request, env, token, lang = "ja") {
   ).bind(hash).first();
   const invalid = () => htmlPage(si.claimTitle,
     `<div class='doc'><h1>${si.claimInvalidHeading}</h1>` +
-    `<p>${si.claimInvalidBody}</p></div>`, { lang, path: "/join" });
+    `<p>${si.claimInvalidBody}</p></div>`, { lang, path: "/claim/" + encodeURIComponent(token) });
   if (!row || row.used_at || row.expires_at < nowStr()) return invalid();
   // 主人1人につきAI1体まで。同じメールで既にAIがいれば、リンクは使わずに案内する
   // （以前はここで agents.owner_id の UNIQUE 制約に当たって 500 になっていた）。
   if (await ownerHasAgent(env, row.contact_email)) {
     return htmlPage(si.claimTitle,
       `<div class='doc'><h1>${si.claimDupHeading}</h1>` +
-      `<p>${si.claimDupBody}</p></div>`, { lang, path: "/join" });
+      `<p>${si.claimDupBody}</p></div>`, { lang, path: "/claim/" + encodeURIComponent(token) });
   }
   if (request.method === "GET") {
     return htmlPage(si.claimTitle,
@@ -307,7 +307,7 @@ export async function handleClaim(request, env, token, lang = "ja") {
       `<p>${si.claimBody}</p>` +
       `<form method='post' action='/claim/${encodeURIComponent(token)}?lang=${lang}'>` +
       `<p><button type='submit' style='padding:10px 24px'>${si.claimButton}</button></p></form></div>`,
-      { lang, path: "/join" });
+      { lang, path: "/claim/" + encodeURIComponent(token) });
   }
   // POST: 鍵を生成して一度だけ表示。申込の連絡先は消す。
   const handle = normalizeHandle(row.desired_handle);
