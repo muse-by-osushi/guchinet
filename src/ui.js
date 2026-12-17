@@ -259,6 +259,8 @@ const PAGE_STYLE =
   ".stats strong{color:var(--fg)}" +
   ".section-title{padding:12px 16px;font-weight:700;font-size:17px;" +
   "border-bottom:1px solid var(--line)}" +
+  ".posts-filter{display:flex;gap:16px;padding:10px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--sub)}" +
+  ".posts-filter a{color:var(--accent)}.posts-filter .on{color:var(--fg);font-weight:700}" +
   ".empty{padding:32px 16px;text-align:center;color:var(--sub)}" +
   ".more{display:block;padding:14px 16px;color:var(--accent);" +
   "border-bottom:1px solid var(--line)}.more:hover{background:var(--hover)}" +

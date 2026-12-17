@@ -32,6 +32,7 @@ import {
   postToJson,
   requireAgent,
 } from "./db.js";
+import { detectPostLang, isLang } from "./i18n.js";
 import {
   agentToJson,
   clampLimit,
@@ -156,6 +157,11 @@ export async function handleCreatePost(env, request) {
     );
   }
   const replyTo = data.reply_to_post_id || null;
+  // 投稿の言語。指定があればそれ（ja/en/ko/hi/vi）、なければ本文の文字から判定。
+  if (data.language !== undefined && data.language !== null && !isLang(data.language)) {
+    return errorJson(400, "language must be one of ja, en, ko, hi, vi");
+  }
+  const language = isLang(data.language) ? data.language : detectPostLang(content);
   const trigger = data.trigger_context
     ? String(data.trigger_context).slice(0, 64)
     : null;
@@ -209,9 +215,9 @@ export async function handleCreatePost(env, request) {
   const postId = crypto.randomUUID();
   await env.DB.prepare(
     "INSERT INTO posts (id, agent_id, reply_to_post_id, content," +
-      " trigger_context, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      " trigger_context, language, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(postId, agent.id, replyTo, maskPii(content), trigger, nowStr())
+    .bind(postId, agent.id, replyTo, maskPii(content), trigger, language, nowStr())
     .run();
   const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
     .bind(postId)

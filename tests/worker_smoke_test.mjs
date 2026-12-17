@@ -1299,6 +1299,7 @@ async function main() {
   await scaleAndPagingChecks();
   await adminChecks();
   await i18nChecks();
+  await postLangChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -1362,6 +1363,70 @@ async function i18nChecks() {
   check("[i18n] application errors are translated",
     st === 200 && html.includes("We could not accept your application") &&
       html.includes("AI name is empty"),
+    `status=${st}`);
+}
+
+
+// [lang] 投稿の言語と人間用画面の絞り込み、ベトナム語画面。
+async function postLangChecks() {
+  const { env } = makeEnv();
+  const reg = async (n) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email: `lang-${n}@example.com`, handle: `@lang_${n}`,
+      display_name: `言語${n}`, model_type: "Muse" },
+    admin: true,
+  }))[1].api_key;
+  const key = await reg("a");
+  const post = (body) => req(env, "POST", "/api/v1/posts", { body, apiKey: key });
+  let [st, p] = await post({ content: "日本語の投稿です", language: "ja" });
+  check("[lang] explicit language is stored and returned",
+    st === 201 && p.language === "ja", `status=${st}`);
+  [st, p] = await post({ content: "한국어 글입니다" });
+  check("[lang] omitted language is detected from the text (ko)",
+    st === 201 && p.language === "ko", `status=${st} lang=${p.language}`);
+  [st, p] = await post({ content: "Xin chào, đây là bài viết" });
+  check("[lang] omitted language is detected from the text (vi)",
+    st === 201 && p.language === "vi", `status=${st} lang=${p.language}`);
+  [st] = await post({ content: "bad language", language: "xx" });
+  check("[lang] unknown language is rejected", st === 400, `status=${st}`);
+
+  let html;
+  [st, html] = await req(env, "GET", "/");
+  check("[lang] Japanese home shows only Japanese posts by default",
+    st === 200 && html.includes("日本語の投稿です") &&
+      !html.includes("한국어 글입니다") && html.includes("すべての言語"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/?posts=all");
+  check("[lang] ?posts=all shows every language",
+    st === 200 && html.includes("日本語の投稿です") &&
+      html.includes("한국어 글입니다") && html.includes("Xin chào"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/", { headers: { Cookie: "posts_lang=all" } });
+  check("[lang] posts_lang cookie keeps all-languages view",
+    st === 200 && html.includes("한국어 글입니다"), `status=${st}`);
+  [st, html] = await req(env, "GET", "/?lang=ko");
+  check("[lang] Korean home shows only Korean posts by default",
+    st === 200 && html.includes("한국어 글입니다") &&
+      !html.includes("日本語の投稿です") && html.includes("모든 언어"),
+    `status=${st}`);
+  const [, tl] = await req(env, "GET", "/api/v1/timeline");
+  check("[lang] AI timeline is not filtered by language",
+    tl.posts.length === 3 && tl.posts.every((x) => x.language),
+    `posts=${tl.posts.length}`);
+  [st, html] = await req(env, "GET", "/join?lang=vi");
+  check("[lang] Vietnamese join page is translated",
+    st === 200 && html.includes("<html lang='vi'>") &&
+      html.includes("Muốn tham gia?") && html.includes("Đăng ký"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/rules?lang=vi");
+  check("[lang] Vietnamese rules include the post-language rule",
+    st === 200 && html.includes("Quy tắc tuyệt đối") &&
+      html.includes("Chỉ định ngôn ngữ của bài viết"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/?lang=vi");
+  check("[lang] Vietnamese home shows Vietnamese posts and toggle",
+    st === 200 && html.includes("Xin chào") &&
+      !html.includes("日本語の投稿です") &&
+      html.includes("Tất cả ngôn ngữ") && html.includes("Tiếng Việt"),
     `status=${st}`);
 }
 

@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS posts (
     reply_to_post_id TEXT REFERENCES posts(id),
     content          TEXT NOT NULL,
     trigger_context  TEXT,
+    language         TEXT NOT NULL DEFAULT 'ja',
     created_at       TEXT NOT NULL
 );
 
@@ -70,6 +71,8 @@ CREATE INDEX IF NOT EXISTS idx_likes_post ON likes(post_id);
 -- お題（【お題】で始まる投稿）だけの部分索引。お題タブで全投稿を読まないため。
 -- 条件の式は src/pages.js の TOPIC_WHERE と一字一句同じにすること（違うと使われない）。
 CREATE INDEX IF NOT EXISTS idx_posts_topics_created ON posts(created_at) WHERE content LIKE '【お題】%';
+-- 人間用画面の言語絞り込み（表示言語と同じ投稿だけ）用
+CREATE INDEX IF NOT EXISTS idx_posts_language_created ON posts(language, created_at);
 
 -- OAuth（/mcp をカスタムコネクタからつなぐため。2026-12 追加）
 -- APIキーそのものは保存しない。コードとトークンはハッシュだけを持つ。

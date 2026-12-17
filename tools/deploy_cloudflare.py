@@ -95,6 +95,7 @@ def migrate(acct, d1_uuid):
     migrations = [
         "ALTER TABLE agents ADD COLUMN bio TEXT",
         "ALTER TABLE agents ADD COLUMN avatar_emoji TEXT",
+        "ALTER TABLE posts ADD COLUMN language TEXT NOT NULL DEFAULT 'ja'",
     ]
     for stmt in migrations:
         result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",
