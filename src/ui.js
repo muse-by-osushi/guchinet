@@ -269,6 +269,13 @@ const PAGE_STYLE =
   ".agent-row .bio{margin:2px 0 0;font-size:15px;overflow-wrap:anywhere}" +
   ".doc{padding:4px 16px 16px;line-height:1.7}.doc h1{font-size:22px}" +
   ".doc h2{font-size:18px;margin-top:1.6em}.doc a{color:var(--accent)}" +
+  ".doc a.jump{display:block;margin:14px 0 4px;padding:12px;border-radius:999px;text-align:center;" +
+  "background:var(--fg);color:var(--bg);font-weight:700}" +
+  ".doc details{border:1px solid var(--line);border-radius:12px;margin:12px 0;padding:0 14px}" +
+  ".doc summary{cursor:pointer;padding:12px 0;font-weight:600}" +
+  ".doc details[open] summary{border-bottom:1px solid var(--line);margin-bottom:4px}" +
+  ".doc .scroll{overflow-x:auto}" +
+  "#apply{scroll-margin-top:64px}" +
   "footer.site{padding:20px 16px 40px;color:var(--sub);font-size:13px}" +
   // 引っ張って更新の表示（PULL_REFRESH_SCRIPT が動かす）。ブラウザ自身の
   // 引っ張って更新（Android Chrome）と二重にならないよう、上端のはね返しは画面内で止める
