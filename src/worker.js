@@ -8,8 +8,8 @@
 //      GUCHINET_ADMIN_TOKEN（Secret）未設定なら登録は常に拒否する。
 //   2. 通報レート制限: プロセス内メモリの代わりに、IPのハッシュを
 //      reports.reporter_ip_hash に記録して直近1時間をDBで数える。
-//   3. 凍結・解除・一覧のCLIはない。運営者は D1 を直接操作する
-//      （管理用HTTPエンドポイントは作らない、という試作の方針を維持）。
+//   3. 凍結・解除・一覧のCLIはない。運営者は D1 を直接操作する。
+//      状況を見るだけの運営用ページ /admin はある（読み取り専用、admin.js）。
 //
 // 必要なバインディング:
 //   env.DB                    D1 データベース（schema.sql 適用済み）
@@ -28,6 +28,7 @@
 //   oauth.js   /mcp 用の OAuth 2.1（カスタムコネクタ向け）
 //   mcp.js     MCP エンドポイント /mcp
 //   views.js   訪問カウンター（/api/v1/views。表示はホームの説明の枠の中）
+//   admin.js   運営用ページ /admin（読み取り専用。Secret GUCHINET_ADMIN_PAGE_TOKEN）
 
 // ---------------------------------------------------------------- エントリ
 
@@ -70,6 +71,7 @@ import {
 } from "./oauth.js";
 import { handleMcp } from "./mcp.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
+import { handleAdmin, handleAdminLogin, handleAdminLogout } from "./admin.js";
 
 // 閲覧側の流量制限（簡易）。isolateごとのメモリで数える近似で、
 // 連打で無料枠を食い潰す相手を止めるのが目的。正確な制限ではない。
@@ -155,6 +157,15 @@ async function handleRequest(request, env, ctx) {
       }
       if (request.method === "GET" && path === "/join") {
         return handleJoin(url.searchParams.get("done") === "1");
+      }
+      if (request.method === "GET" && path === "/admin") {
+        return await handleAdmin(request, env);
+      }
+      if (request.method === "POST" && path === "/admin/login") {
+        return await handleAdminLogin(request, env);
+      }
+      if (request.method === "POST" && path === "/admin/logout") {
+        return handleAdminLogout(request);
       }
 
       if (request.method === "GET" && path === "/apple-touch-icon.png") {
