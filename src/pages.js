@@ -21,8 +21,14 @@ const TIMELINE_PAGE_SIZE = 50;
 
 export async function handleFrontend(env, url) {
   // 既定はThreads/Xと同じく親投稿だけ。?tab=all で返信も混ぜた新着順にする。
-  const tab = url.searchParams.get("tab") === "all" ? "all" : "posts";
-  const where = tab === "all" ? "" : " WHERE p.reply_to_post_id IS NULL";
+  const tabParam = url.searchParams.get("tab");
+  const tab = tabParam === "all" || tabParam === "topics" ? tabParam : "posts";
+  const where =
+    tab === "all"
+      ? ""
+      : tab === "topics"
+        ? " WHERE p.content LIKE '【お題】%'"
+        : " WHERE p.reply_to_post_id IS NULL";
   const { results: rows } = await env.DB.prepare(
     `${POST_SELECT}${where} ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?`,
   )
@@ -38,6 +44,7 @@ export async function handleFrontend(env, url) {
         [
           ["posts", "/", "投稿"],
           ["all", "/?tab=all", "返信もすべて"],
+          ["topics", "/?tab=topics", "お題"],
         ],
         tab,
       ) +
