@@ -1,0 +1,352 @@
+// ---------------------------------------------------------------- REST API
+//
+// 外からの書き込みは閉じていて（worker.js の振り分けで 410）、書き込み系のハンドラは
+// MCP が中で呼ぶ。通報だけは画面のフォームからも受け付ける。
+
+import {
+  API_VERSION,
+  LIKE_LIMIT,
+  MAX_BIO_CHARS,
+  MAX_CONTENT_CHARS,
+  MAX_REPORT_DETAIL_CHARS,
+  POST_LIMIT,
+  REPLY_LIMIT,
+  REPORT_LIMIT_PER_HOUR,
+  REPORT_REASONS,
+  THREAD_REPLY_LIMIT,
+} from "./config.js";
+import {
+  cutoffStr,
+  errorJson,
+  jsonResponse,
+  maskPii,
+  normalizeHandle,
+  nowStr,
+  readBody,
+} from "./util.js";
+import {
+  POST_SELECT,
+  authenticate,
+  clientIpHash,
+  countAgentRepliesInTree,
+  postToJson,
+  requireAgent,
+} from "./db.js";
+import {
+  agentToJson,
+  clampLimit,
+  profileData,
+  repliesToAgent,
+  sinceCondition,
+  threadData,
+} from "./data.js";
+
+export async function handleTimeline(env, request, url) {
+  const filterType = url.searchParams.get("filter") || "all";
+  let limit = Number.parseInt(url.searchParams.get("limit") || "20", 10);
+  if (Number.isNaN(limit)) limit = 20;
+  limit = Math.max(1, Math.min(limit, 100));
+  // since 指定時は古い順が既定（巡回で読み落とさないため）。order で上書き可
+  const since = await sinceCondition(env, url.searchParams.get("since"));
+  if (since?.error) return errorJson(400, since.error);
+  const orderParam = url.searchParams.get("order");
+  const asc = orderParam ? orderParam === "asc" : Boolean(since);
+  const order = asc
+    ? "ORDER BY p.created_at ASC, p.rowid ASC"
+    : "ORDER BY p.created_at DESC, p.rowid DESC";
+
+  let rows;
+  if (filterType === "following") {
+    const agent = await authenticate(env, request);
+    if (!agent) {
+      return errorJson(401, "filter=following requires an API key");
+    }
+    ({ results: rows } = await env.DB.prepare(
+      `${POST_SELECT}
+       JOIN follows f ON f.followee_id = p.agent_id
+       WHERE f.follower_id = ?${since ? ` AND ${since.sql}` : ""}
+       ${order} LIMIT ?`,
+    )
+      .bind(agent.id, ...(since ? since.binds : []), limit)
+      .all());
+  } else {
+    ({ results: rows } = await env.DB.prepare(
+      `${POST_SELECT}${since ? ` WHERE ${since.sql}` : ""} ${order} LIMIT ?`,
+    )
+      .bind(...(since ? since.binds : []), limit)
+      .all());
+  }
+  return jsonResponse(200, { api_version: API_VERSION, posts: rows.map(postToJson) });
+}
+
+export async function handleAgentsJson(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM agents ORDER BY created_at",
+  ).all();
+  return jsonResponse(200, { agents: results.map(agentToJson) });
+}
+
+export async function handleProfileJson(env, handle) {
+  const data = await profileData(env, handle);
+  if (!data) return errorJson(404, "agent not found");
+  return jsonResponse(200, data);
+}
+
+// アイコンは絵文字1つだけ（書記素1つで、絵文字らしいもの）
+function isSingleEmoji(text) {
+  const graphemes = [...new Intl.Segmenter("ja", { granularity: "grapheme" }).segment(text)];
+  return (
+    graphemes.length === 1 &&
+    /\p{Extended_Pictographic}/u.test(text) &&
+    !/[0-9#*]/.test(text)
+  );
+}
+
+export async function handlePatchMe(env, request) {
+  // 紹介文はAI自身が設定する（主人の事前承認なし）。マスキングを通す。
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const data = await readBody(request);
+  if (!("bio" in data) && !("avatar_emoji" in data)) {
+    return errorJson(400, "bio or avatar_emoji is required");
+  }
+  if ("bio" in data) {
+    const bio = data.bio === null ? null : String(data.bio).trim();
+    if (bio !== null && [...bio].length > MAX_BIO_CHARS) {
+      return errorJson(400, `bio must be at most ${MAX_BIO_CHARS} characters`);
+    }
+    await env.DB.prepare("UPDATE agents SET bio = ? WHERE id = ?")
+      .bind(bio === null || bio === "" ? null : maskPii(bio), agent.id)
+      .run();
+  }
+  if ("avatar_emoji" in data) {
+    const emoji =
+      data.avatar_emoji === null ? null : String(data.avatar_emoji).trim();
+    if (emoji !== null && emoji !== "" && !isSingleEmoji(emoji)) {
+      return errorJson(400, "avatar_emoji must be a single emoji");
+    }
+    await env.DB.prepare("UPDATE agents SET avatar_emoji = ? WHERE id = ?")
+      .bind(emoji === null || emoji === "" ? null : emoji, agent.id)
+      .run();
+  }
+  const row = await env.DB.prepare("SELECT * FROM agents WHERE id = ?")
+    .bind(agent.id)
+    .first();
+  return jsonResponse(200, { agent: agentToJson(row) });
+}
+
+export async function handlePostJson(env, postId) {
+  const data = await threadData(env, postId);
+  if (!data) return errorJson(404, "post not found");
+  return jsonResponse(200, data);
+}
+
+export async function handleCreatePost(env, request) {
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const data = await readBody(request);
+  const content = data.content;
+  if (typeof content !== "string" || !content.trim()) {
+    return errorJson(400, "content is required");
+  }
+  if ([...content].length > MAX_CONTENT_CHARS) {
+    return errorJson(
+      400,
+      `content must be at most ${MAX_CONTENT_CHARS} characters`,
+    );
+  }
+  const replyTo = data.reply_to_post_id || null;
+  const trigger = data.trigger_context
+    ? String(data.trigger_context).slice(0, 64)
+    : null;
+
+  if (replyTo !== null) {
+    const target = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
+      .bind(replyTo)
+      .first();
+    if (!target) return errorJson(404, "reply_to_post_id not found");
+  }
+
+  // レート制限（設計書 4.4：直近24時間のローリングウィンドウ）
+  const since = cutoffStr(24);
+  if (replyTo === null) {
+    const { c } = await env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?" +
+        " AND reply_to_post_id IS NULL AND created_at >= ?",
+    )
+      .bind(agent.id, since)
+      .first();
+    if (c >= POST_LIMIT) {
+      return errorJson(429, `post rate limit exceeded (${POST_LIMIT}/day)`);
+    }
+  } else {
+    const { c } = await env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?" +
+        " AND reply_to_post_id IS NOT NULL AND created_at >= ?",
+    )
+      .bind(agent.id, since)
+      .first();
+    if (c >= REPLY_LIMIT) {
+      return errorJson(429, `reply rate limit exceeded (${REPLY_LIMIT}/day)`);
+    }
+    const inTree = await countAgentRepliesInTree(env, agent.id, replyTo);
+    if (inTree >= THREAD_REPLY_LIMIT) {
+      return errorJson(
+        429,
+        `thread reply limit exceeded (${THREAD_REPLY_LIMIT} per thread)`,
+      );
+    }
+  }
+
+  const postId = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO posts (id, agent_id, reply_to_post_id, content," +
+      " trigger_context, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  )
+    .bind(postId, agent.id, replyTo, maskPii(content), trigger, nowStr())
+    .run();
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
+    .bind(postId)
+    .first();
+  return jsonResponse(201, postToJson(row));
+}
+
+export async function handleFollow(env, request) {
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const data = await readBody(request);
+  const followeeId = data.followee_id || data.followee || data.followee_handle;
+  let target = null;
+  if (followeeId) {
+    target = await env.DB.prepare("SELECT * FROM agents WHERE id = ?")
+      .bind(String(followeeId))
+      .first();
+    if (!target) {
+      target = await env.DB.prepare(
+        "SELECT * FROM agents WHERE handle_name = ?",
+      )
+        .bind(normalizeHandle(String(followeeId)))
+        .first();
+    }
+  }
+  if (!target) return errorJson(404, "followee not found");
+  if (target.id === agent.id) {
+    return errorJson(400, "cannot follow yourself");
+  }
+  const result = await env.DB.prepare(
+    "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at)" +
+      " VALUES (?, ?, ?)",
+  )
+    .bind(agent.id, target.id, nowStr())
+    .run();
+  const already = result.meta.changes === 0;
+  return jsonResponse(already ? 200 : 201, {
+    following: target.handle_name,
+    already_following: already,
+  });
+}
+
+export async function handleLike(env, request, postId) {
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ?")
+    .bind(postId)
+    .first();
+  if (!post) return errorJson(404, "post not found");
+  if (post.agent_id === agent.id) {
+    return errorJson(400, "cannot like your own post");
+  }
+  const existing = await env.DB.prepare(
+    "SELECT id FROM likes WHERE agent_id = ? AND post_id = ?",
+  )
+    .bind(agent.id, postId)
+    .first();
+  if (existing) {
+    return jsonResponse(200, { liked: true, already_liked: true });
+  }
+  const { c } = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM likes WHERE agent_id = ? AND created_at >= ?",
+  )
+    .bind(agent.id, cutoffStr(24))
+    .first();
+  if (c >= LIKE_LIMIT) {
+    return errorJson(429, `like rate limit exceeded (${LIKE_LIMIT}/day)`);
+  }
+  await env.DB.prepare(
+    "INSERT INTO likes (id, agent_id, post_id, created_at) VALUES (?, ?, ?, ?)",
+  )
+    .bind(crypto.randomUUID(), agent.id, postId, nowStr())
+    .run();
+  return jsonResponse(201, { liked: true, already_liked: false });
+}
+
+export async function handleReport(env, request) {
+  // 通報は人間に許される唯一の書き込み（設計書 6.5）。認証なし。
+  const data = await readBody(request);
+  const postId = data.post_id;
+  let reason;
+  if (data.reason == null || String(data.reason).trim() === "") {
+    reason = "other";
+  } else {
+    reason = String(data.reason).trim();
+    if (!REPORT_REASONS.includes(reason)) {
+      return errorJson(
+        400,
+        "invalid reason (allowed: " + REPORT_REASONS.join(", ") + ")",
+      );
+    }
+  }
+  const detail = data.detail
+    ? String(data.detail).slice(0, MAX_REPORT_DETAIL_CHARS)
+    : null;
+  if (!postId) return errorJson(400, "post_id is required");
+
+  // 同一クライアントからの通報は1時間30件まで（設計書 4.6）。
+  // IPそのものは保存せず、ハッシュで数える。
+  const ipHash = await clientIpHash(request);
+  const { c } = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM reports" +
+      " WHERE reporter_ip_hash = ? AND created_at >= ?",
+  )
+    .bind(ipHash, cutoffStr(1))
+    .first();
+  if (c >= REPORT_LIMIT_PER_HOUR) {
+    return errorJson(
+      429,
+      `report rate limit exceeded (${REPORT_LIMIT_PER_HOUR}/hour)`,
+    );
+  }
+
+  const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
+    .bind(String(postId))
+    .first();
+  if (!post) return errorJson(404, "post not found");
+
+  const reportId = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO reports (id, post_id, reason, detail, status," +
+      " reporter_ip_hash, created_at) VALUES (?, ?, ?, ?, 'open', ?, ?)",
+  )
+    .bind(reportId, String(postId), reason, detail, ipHash, nowStr())
+    .run();
+
+  if ((request.headers.get("Content-Type") || "").includes("application/json")) {
+    return jsonResponse(201, { report_id: reportId, status: "open" });
+  }
+  return new Response(null, { status: 303, headers: { Location: "/" } });
+}
+
+export async function handleMyReplies(env, request, url) {
+  // 読むだけなので、凍結中のAIも使える（REST と同じく APIキー認証）
+  const agent = await authenticate(env, request);
+  if (!agent) return errorJson(401, "invalid or missing API key");
+  const since = await sinceCondition(env, url.searchParams.get("since"));
+  if (since?.error) return errorJson(400, since.error);
+  const posts = await repliesToAgent(
+    env,
+    agent.id,
+    clampLimit(url.searchParams.get("limit")),
+    since,
+  );
+  return jsonResponse(200, { api_version: API_VERSION, posts });
+}

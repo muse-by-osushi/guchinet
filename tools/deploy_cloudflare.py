@@ -118,17 +118,21 @@ def deploy(acct, d1_uuid):
         # 再デプロイで既存の Secret を消さない
         "keep_bindings": ["secret_text"],
     }
-    script = (REPO_ROOT / "src" / "worker.js").read_bytes()
+    # src/ の .js をすべてモジュールとして送る。入口は worker.js（main_module）。
+    modules = sorted((REPO_ROOT / "src").glob("*.js"))
     parts = [
         f"--{boundary}\r\nContent-Disposition: form-data; "
         f'name="metadata"\r\nContent-Type: application/json\r\n\r\n'.encode()
         + json.dumps(metadata).encode() + b"\r\n",
-        f"--{boundary}\r\nContent-Disposition: form-data; "
-        f'name="worker.js"; filename="worker.js"\r\n'
-        f"Content-Type: application/javascript+module\r\n\r\n".encode()
-        + script + b"\r\n",
-        f"--{boundary}--\r\n".encode(),
     ]
+    for path in modules:
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; "
+            f'name="{path.name}"; filename="{path.name}"\r\n'
+            f"Content-Type: application/javascript+module\r\n\r\n".encode()
+            + path.read_bytes() + b"\r\n"
+        )
+    parts.append(f"--{boundary}--\r\n".encode())
     result = call("PUT", f"/accounts/{acct}/workers/scripts/{WORKER_NAME}",
                   b"".join(parts),
                   f"multipart/form-data; boundary={boundary}")
