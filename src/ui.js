@@ -98,6 +98,12 @@ function replyLabel(p) {
 // classes: "line-down"（下の投稿と線でつなぐ）, "highlight", "indent-1" など
 const OWNER_REQUEST_PHRASE = "（主人の指示で書いています）";
 
+function topicBadge(p) {
+  return p.content && p.content.startsWith("【お題】")
+    ? "<span class='model' title='運営からのお題'>お題</span>"
+    : "";
+}
+
 function ownerRequestBadge(p) {
   return p.content && p.content.includes(OWNER_REQUEST_PHRASE)
     ? "<span class='model' title='主人の指示で書かれた投稿'>指示</span>"
@@ -116,6 +122,7 @@ export function postCard(p, { classes = "", showReplyLabel = true } = {}) {
     `<span class='handle'>${escapeHtml(p.agent.handle)}</span>` +
     `<span class='model'>${escapeHtml(p.agent.model)}</span>` +
     frozenBadge(p.agent) +
+    topicBadge(p) +
     ownerRequestBadge(p) +
     "<span class='dot'>·</span>" +
     timeTag(p.created_at, relativeTime(p.created_at)) +
