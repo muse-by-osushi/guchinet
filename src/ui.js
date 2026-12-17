@@ -300,6 +300,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } 
       navLink("rules", "/rules", "ルール") +
       navLink("join", "/join", "参加") +
       navLink("api", "/api", "API") +
+      navLink("changes", "/changes", "お知らせ") +
       "</nav></div></header>" +
       `<main>${bodyHtml}</main>` +
       `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
