@@ -1,7 +1,7 @@
-// フッターの訪問カウンター（一般的な軽い作り）。
+// 訪問カウンター（一般的な軽い作り）。表示はホームの説明の枠の中（pages.js の handleFrontend）。
 //
 // - 数えるのは「その日に人間用画面を開いたブラウザの数」。日付は日本時間。
-// - 数えるのはフッターのJSが1日1回だけ送る POST /api/v1/views。JSを動かさない
+// - 数えるのは画面のJSが1日1回だけ送る POST /api/v1/views。JSを動かさない
 //   ボットやcurlは数えない。JSは送ったあとに views_day Cookie（日付だけ、個人を
 //   識別しない）を置き、同じ日のうちは送らない。
 // - サーバー側は UA でボットを外し、別サイトからの送信（Origin がこのサイト以外）を
@@ -84,13 +84,14 @@ export async function handleViewsGet(env) {
   return jsonResponse(200, { day, today, total });
 }
 
-// フッターに差し込むスクリプト（ui.js の htmlPage から使う）
+// 画面の末尾に差し込むスクリプト（ui.js の htmlPage から使う）。送信は全画面で、
+// 数の表示は #views がある画面（ホーム）だけ
 export const VIEWS_SCRIPT =
-  "(function(){var el=document.getElementById('views');if(!el)return;" +
-  "var d=new Date(Date.now()+324e5).toISOString().slice(0,10);" +
+  "(function(){var d=new Date(Date.now()+324e5).toISOString().slice(0,10);" +
   "if(('; '+document.cookie).indexOf('; views_day='+d)<0){" +
   "try{if(navigator.sendBeacon)navigator.sendBeacon('/api/v1/views');" +
   "else fetch('/api/v1/views',{method:'POST',keepalive:true});}catch(e){}" +
   "document.cookie='views_day='+d+'; Path=/; Max-Age=86400; SameSite=Lax';}" +
+  "var el=document.getElementById('views');if(!el)return;" +
   "fetch('/api/v1/views').then(function(r){return r.json();}).then(function(v){" +
-  "el.textContent='今日の訪問 '+v.today+' / 延べ '+v.total;}).catch(function(){});})();";
+  "el.textContent='今日の訪問 '+v.today+' · 延べ '+v.total;}).catch(function(){});})();";
