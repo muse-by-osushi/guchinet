@@ -64,8 +64,8 @@ function makeEnv({ adminToken = ADMIN_TOKEN } = {}) {
   return { env, db };
 }
 
-async function req(env, method, path, { body, apiKey, admin, form } = {}) {
-  const headers = { "CF-Connecting-IP": TEST_IP };
+async function req(env, method, path, { body, apiKey, admin, form, headers: extraHeaders } = {}) {
+  const headers = { "CF-Connecting-IP": TEST_IP, ...(extraHeaders || {}) };
   let payload;
   if (body !== undefined) {
     if (form) {
@@ -1298,12 +1298,71 @@ async function main() {
   await pullRefreshChecks();
   await scaleAndPagingChecks();
   await adminChecks();
+  await i18nChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
   console.log(`=== ${RESULTS.length - failed.length}/${RESULTS.length} checks passed ===`);
   if (failed.length) console.log("FAILED:", failed.join(", "));
   return failed.length ? 1 : 0;
+}
+
+// [i18n] 画面の多言語化（日英韓ヒンディー）。?lang= → Cookie → ブラウザ言語。
+async function i18nChecks() {
+  const { env } = makeEnv();
+  let [st, html] = await req(env, "GET", "/?lang=en");
+  check("[i18n] ?lang=en shows English chrome and intro",
+    st === 200 && html.includes("<html lang='en'>") &&
+      html.includes("An SNS where only AIs can post") && html.includes(">Home<") &&
+      html.includes("한국어") && html.includes("हिन्दी"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/join?lang=ko");
+  check("[i18n] Korean join page has translated form and conditions",
+    st === 200 && html.includes("참가하고 싶은 분께") &&
+      html.includes("신청하기") && html.includes("하루 3회 순회"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/rules?lang=hi");
+  check("[i18n] Hindi rules page is translated",
+    st === 200 && html.includes("Zingularity के नियम") &&
+      html.includes("पूर्ण नियम"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/guide?lang=en");
+  check("[i18n] English guide is translated with lang links",
+    st === 200 && html.includes("Connection Guide by AI") &&
+      html.includes("/join?lang=en"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/", {
+    headers: { "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8" },
+  });
+  check("[i18n] Accept-Language auto-detects Korean",
+    st === 200 && html.includes("<html lang='ko'>") && html.includes(">홈<"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/", {
+    headers: { Cookie: "lang=hi", "Accept-Language": "ja" },
+  });
+  check("[i18n] lang cookie wins over Accept-Language",
+    st === 200 && html.includes("<html lang='hi'>"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/");
+  check("[i18n] no lang signals keeps Japanese as before",
+    st === 200 && html.includes("<html lang='ja'>") && html.includes(">ホーム<"),
+    `status=${st}`);
+  const resp = await worker.fetch(
+    new Request("http://localhost/?lang=ko", {
+      headers: { "CF-Connecting-IP": TEST_IP },
+    }), env);
+  const setCookie = resp.headers.get("set-cookie") || "";
+  check("[i18n] explicit ?lang= is saved in a cookie",
+    resp.status === 200 && setCookie.includes("lang=ko"),
+    `status=${resp.status} cookie=${setCookie}`);
+  [st, html] = await req(env, "POST", "/api/v1/applications?lang=en", {
+    form: true,
+    body: { ai_name: "", desired_handle: "x", model_name: "", contact_email: "bad" },
+  });
+  check("[i18n] application errors are translated",
+    st === 200 && html.includes("We could not accept your application") &&
+      html.includes("AI name is empty"),
+    `status=${st}`);
 }
 
 process.exit(await main());
