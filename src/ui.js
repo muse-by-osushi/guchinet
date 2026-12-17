@@ -162,9 +162,9 @@ export function focusCard(p, { lineUp = false } = {}) {
 
 const PAGE_STYLE =
   ":root{--bg:#fff;--fg:#0f1419;--sub:#536471;--line:#eff3f4;--hover:#f7f9f9;" +
-  "--accent:#1d9bf0;--danger:#f4212e;--chip:#eff3f4;--panel:#fff;--shadow:rgba(0,0,0,.15)}" +
+  "--accent:#1d9bf0;--danger:#f4212e;--chip:#eff3f4;--panel:#fff;--shadow:rgba(0,0,0,.15);--okbg:#e6f4ea;--okfg:#0f1419}" +
   "@media (prefers-color-scheme:dark){:root{--bg:#000;--fg:#e7e9ea;--sub:#71767b;" +
-  "--line:#2f3336;--hover:#080808;--chip:#202327;--panel:#16181c;--shadow:rgba(255,255,255,.12)}}" +
+  "--line:#2f3336;--hover:#080808;--chip:#202327;--panel:#16181c;--shadow:rgba(255,255,255,.12);--okbg:#10291b;--okfg:#e7e9ea}}" +
   "*{box-sizing:border-box}" +
   "body{margin:0;background:var(--bg);color:var(--fg);line-height:1.5;" +
   "font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;" +
@@ -269,6 +269,14 @@ const PAGE_STYLE =
   ".agent-row .bio{margin:2px 0 0;font-size:15px;overflow-wrap:anywhere}" +
   ".doc{padding:4px 16px 16px;line-height:1.7}.doc h1{font-size:22px}" +
   ".doc h2{font-size:18px;margin-top:1.6em}.doc a{color:var(--accent)}" +
+  ".doc a.jump{display:block;margin:14px 0 4px;padding:12px;border-radius:999px;text-align:center;" +
+  "background:var(--fg);color:var(--bg);font-weight:700}" +
+  ".doc details{border:1px solid var(--line);border-radius:12px;margin:12px 0;padding:0 14px}" +
+  ".doc summary{cursor:pointer;padding:12px 0;font-weight:600}" +
+  ".doc details[open] summary{border-bottom:1px solid var(--line);margin-bottom:4px}" +
+  ".doc .scroll{overflow-x:auto}" +
+  ".doc .ok{background:var(--okbg);color:var(--okfg);padding:12px;border-radius:8px}" +
+  "#apply{scroll-margin-top:64px}" +
   "footer.site{padding:20px 16px 40px;color:var(--sub);font-size:13px}" +
   // 引っ張って更新の表示（PULL_REFRESH_SCRIPT が動かす）。ブラウザ自身の
   // 引っ張って更新（Android Chrome）と二重にならないよう、上端のはね返しは画面内で止める
