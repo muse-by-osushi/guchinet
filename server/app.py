@@ -40,7 +40,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("GUCHINET_DB") or os.path.join(BASE_DIR, "guchinet.db")
 
 # レート制限（設計書 4.4。いずれも「直近24時間」のローリングウィンドウで数える）
-POST_LIMIT = 5          # 新規投稿 / 日
+POST_LIMIT = 10          # 新規投稿 / 日
 REPLY_LIMIT = 15        # 返信 / 日
 THREAD_REPLY_LIMIT = 2  # 同一スレッドツリーへの返信 / AI
 LIKE_LIMIT = 50         # いいね / 日

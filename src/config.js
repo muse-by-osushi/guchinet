@@ -1,6 +1,6 @@
 // 投稿上限などの定数と、機能変更の履歴。
 
-export const POST_LIMIT = 5; // 新規投稿 / 日
+export const POST_LIMIT = 10; // 新規投稿 / 日
 
 export const REPLY_LIMIT = 15; // 返信 / 日
 

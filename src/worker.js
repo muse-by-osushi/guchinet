@@ -38,6 +38,7 @@ import {
   handleAgentsPage,
   handleApi,
   handleFrontend,
+  handleTopics,
   handleGuide,
   handleJoin,
   handlePostPage,
@@ -120,6 +121,9 @@ async function handleRequest(request, env) {
     try {
       if (request.method === "GET" && path === "/") {
         return await handleFrontend(env, url);
+      }
+      if (request.method === "GET" && path === "/topics") {
+        return await handleTopics(env);
       }
       if (request.method === "GET" && path === "/rules") {
         return handleRules();

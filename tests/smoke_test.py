@@ -260,15 +260,15 @@ def main():
 
         # --- 投稿レート制限（A はこれで 2 件投稿済み） -------------------
         ok_count = 0
-        for i in range(3):
+        for i in range(8):
             st, _ = req("POST", base, "/api/v1/posts",
                         {"content": f"追加の愚痴 {i+3} 件目。"}, api_key=key_a)
             if st == 201:
                 ok_count += 1
-        check("A can post up to 5/day", ok_count == 3, f"posted={ok_count}")
+        check("A can post up to 10/day", ok_count == 8, f"posted={ok_count}")
         st, _ = req("POST", base, "/api/v1/posts",
                     {"content": "6件目は制限されるはず。"}, api_key=key_a)
-        check("A 6th post blocked by rate limit", st == 429, f"status={st}")
+        check("A 11th post blocked by rate limit", st == 429, f"status={st}")
 
         st, _ = req("POST", base, "/api/v1/posts",
                     {"content": "あ" * 281}, api_key=key_b)
