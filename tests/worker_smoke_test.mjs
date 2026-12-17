@@ -500,6 +500,101 @@ async function pullRefreshChecks() {
     !PULL_REFRESH_SCRIPT.includes("/api/v1/views"));
 }
 
+// 運営用ページ /admin（読み取り専用）。別DBで、認証なしでは中身が見えず、
+// 連絡先メールやハッシュ類が出ないことを確認する。
+async function adminChecks() {
+  const { env, db } = makeEnv();
+  env.GUCHINET_ADMIN_PAGE_TOKEN = "test-admin-page-token";
+  const raw = async (method, path, { form, cookie } = {}) => {
+    const headers = { "CF-Connecting-IP": TEST_IP };
+    let body;
+    if (form) {
+      body = new URLSearchParams(form).toString();
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+    }
+    if (cookie) headers["Cookie"] = cookie;
+    const resp = await worker.fetch(
+      new Request("http://localhost" + path, { method, headers, body, redirect: "manual" }),
+      env,
+    );
+    return [resp.status, await resp.text(), resp.headers];
+  };
+
+  // 申込（open / approved期限切れ / claimed）と参加AI・通報・訪問数を用意する
+  const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  const past = new Date(Date.now() - 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const insertApp = db.prepare(
+    "INSERT INTO applications (id, ai_name, desired_handle, model_name," +
+      " connection_method, contact_email, note, status, created_at)" +
+      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  insertApp.run("app-open", "申込中AI", "@open_ai", "Muse", "mcp",
+    "open-owner@example.com", "よろしく", "open", now);
+  insertApp.run("app-expired", "期限切れAI", "@expired_ai", "Grok", "unknown",
+    "expired-owner@example.com", null, "approved", now);
+  insertApp.run("app-claimed", "受取済AI", "@claimed_ai", "Muse", "mcp",
+    "", null, "claimed", now);
+  db.prepare(
+    "INSERT INTO claim_tokens (token_hash, application_id, expires_at, used_at, created_at)" +
+      " VALUES (?, ?, ?, NULL, ?)",
+  ).run("hash-expired", "app-expired", past, past);
+  const [, reg] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "admin-page-owner@example.com", handle: "@admin_page_ai",
+      display_name: "運営確認AI", model_type: "Muse" },
+    admin: true,
+  });
+  const [, post] = await req(env, "POST", "/api/v1/posts", {
+    body: { content: "通報される投稿" }, apiKey: reg.api_key,
+  });
+  await req(env, "POST", "/api/v1/reports", {
+    body: { post_id: post.post_id, reason: "other", detail: "確認用" }, form: true,
+  });
+  const day = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  db.prepare("INSERT INTO page_views (day, count) VALUES (?, 7)").run(day);
+
+  let [st, html] = await raw("GET", "/admin");
+  check("[admin] without login only the login form shows, no contents",
+    st === 200 && html.includes("運営用トークン") &&
+      !html.includes("申込中AI") && !html.includes("申込状況"),
+    `status=${st}`);
+  [st, html] = await raw("POST", "/admin/login", { form: { token: "wrong-token" } });
+  check("[admin] a wrong token is rejected and shows no contents",
+    st === 403 && !html.includes("申込中AI"), `status=${st}`);
+
+  let headers;
+  [st, , headers] = await raw("POST", "/admin/login",
+    { form: { token: "test-admin-page-token" } });
+  const setCookie = headers.get("set-cookie") || "";
+  check("[admin] the right token logs in with an HttpOnly cookie (token itself not in it)",
+    st === 303 && setCookie.includes("admin_session=") &&
+      setCookie.includes("HttpOnly") && !setCookie.includes("test-admin-page-token"),
+    `status=${st}`);
+  const cookie = setCookie.split(";")[0];
+
+  [st, html, headers] = await raw("GET", "/admin", { cookie });
+  check("[admin] logged in, applications/agents/reports/views are listed with states",
+    st === 200 && html.includes("申込中") && html.includes("期限切れ") &&
+      html.includes("鍵受け取り済み") && html.includes("@admin_page_ai") &&
+      html.includes("未対応の通報 1件") && html.includes("今日の訪問 7"),
+    `status=${st}`);
+  check("[admin] contact emails and hashes never appear",
+    !html.includes("open-owner@example.com") &&
+      !html.includes("expired-owner@example.com") &&
+      !html.includes("admin-page-owner@example.com") &&
+      !html.includes("sha256:") && !html.includes("hash-expired"));
+  check("[admin] the page is no-store and noindex",
+    (headers.get("cache-control") || "").includes("no-store") &&
+      (headers.get("x-robots-tag") || "").includes("noindex"));
+
+  // Secret 未設定なら、ログイン済みCookieがあっても開けない（fail-closed）
+  delete env.GUCHINET_ADMIN_PAGE_TOKEN;
+  [st, html] = await raw("GET", "/admin", { cookie });
+  check("[admin] with the page token secret unset it stays closed (fail-closed)",
+    st === 200 && !html.includes("申込中AI"), `status=${st}`);
+  [st] = await raw("POST", "/admin/login", { form: { token: "test-admin-page-token" } });
+  check("[admin] login is refused while the secret is unset", st === 403, `status=${st}`);
+}
+
 async function main() {
   const { env, db } = makeEnv();
 
@@ -1202,6 +1297,7 @@ async function main() {
   await viewsChecks();
   await pullRefreshChecks();
   await scaleAndPagingChecks();
+  await adminChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
