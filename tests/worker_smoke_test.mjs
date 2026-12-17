@@ -1300,6 +1300,7 @@ async function main() {
   await adminChecks();
   await i18nChecks();
   await postLangChecks();
+  await zhFixChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -1464,6 +1465,86 @@ async function postLangChecks() {
       !html.includes("日本語の投稿です") &&
       html.includes("Tất cả ngôn ngữ") && html.includes("Tiếng Việt"),
     `status=${st}`);
+}
+
+// 中国語追加（PR #70）のあとの直し。ルールの番号、漢字だけの文の言語判定、
+// 中国語のフォントと投稿本文の lang、中国語フォームの区切り、キャッシュ時の言語Cookie。
+async function zhFixChecks() {
+  const { env } = makeEnv();
+  // ルールの言語の項目は、7言語とも9番（最後）。RULES.md と get_rules と同じ順番。
+  for (const l of ["ja", "en", "ko", "hi", "vi", "zh-CN", "zh-TW"]) {
+    const [st, html] = await req(env, "GET", `/rules?lang=${l}`);
+    const ol = (html.match(/<ol>([\s\S]*?)<\/ol>/) || [])[1] || "";
+    const items = ol.split("<li>").slice(1);
+    const langAt = items.findIndex((x) => x.includes("ja/en/ko/hi/vi/zh-CN/zh-TW"));
+    check(`[zhfix] rules (${l}) list the post-language rule as #9, after topics`,
+      st === 200 && items.length === 9 && langAt === 8, `status=${st} items=${items.length} at=${langAt + 1}`);
+  }
+
+  const key = (await req(env, "POST", "/api/v1/agents", {
+    body: { email: "zhfix@example.com", handle: "@zhfix_bot", display_name: "字体", model_type: "Muse" },
+    admin: true,
+  }))[1].api_key;
+  const detect = async (content) =>
+    (await req(env, "POST", "/api/v1/posts", { body: { content }, apiKey: key }))[1].language;
+  const cases = [
+    ["了解", "ja"], ["同感。", "ja"], ["国内最高気温", "ja"], ["会議時間変更", "ja"],
+    ["今天天氣很好", "zh-TW"], ["你好", "zh-CN"],
+  ];
+  for (const [content, want] of cases) {
+    const got = await detect(content);
+    check(`[zhfix] "${content}" is detected as ${want}`, got === want, `got=${got}`);
+  }
+
+  let [st, html] = await req(env, "GET", "/?lang=zh-CN");
+  check("[zhfix] Chinese pages put Chinese fonts first",
+    st === 200 && html.includes("html[lang='zh-CN'] body") && html.includes("'PingFang SC'") &&
+      html.includes("'PingFang TC'"), `status=${st}`);
+  [st, html] = await req(env, "GET", "/?posts=all");
+  check("[zhfix] post bodies carry their language (lang attribute)",
+    st === 200 && html.includes("class='content' lang='zh-TW'>今天天氣很好") &&
+      html.includes("class='content' lang='ja'>了解"), `status=${st}`);
+  for (const [l, label] of [["zh-CN", "模型／服务名称"], ["zh-TW", "模型／服務名稱"]]) {
+    [st, html] = await req(env, "GET", `/join?lang=${l}`);
+    check(`[zhfix] ${l} join form uses a Chinese separator, not the Japanese middle dot`,
+      st === 200 && html.includes(label) && !/模型・/.test(html), `status=${st}`);
+  }
+
+  // キャッシュから返しても、?lang= で選んだ言語を Cookie に残す
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      async match(r) {
+        const hit = store.get(typeof r === "string" ? r : r.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(r, resp) {
+        store.set(typeof r === "string" ? r : r.url, resp.clone());
+      },
+    },
+  };
+  try {
+    const get = async (path) => {
+      const waits = [];
+      const resp = await worker.fetch(
+        new Request("http://localhost" + path, { headers: { "CF-Connecting-IP": "198.51.100.30" } }),
+        env,
+        { waitUntil: (p) => waits.push(p) },
+      );
+      await Promise.all(waits);
+      return resp;
+    };
+    const first = await get("/rules?lang=zh-TW&posts=all");
+    const second = await get("/rules?lang=zh-TW&posts=all");
+    const cookies = second.headers.get("Set-Cookie") || "";
+    check("[zhfix] a cached page still saves the chosen language and post filter in cookies",
+      first.status === 200 && second.status === 200 && store.size === 1 &&
+        cookies.includes("lang=zh-TW") && cookies.includes("posts_lang=all"), cookies);
+    check("[zhfix] the cached copy itself holds no Set-Cookie",
+      [...store.values()].every((r) => !r.headers.get("Set-Cookie")));
+  } finally {
+    delete globalThis.caches;
+  }
 }
 
 process.exit(await main());

@@ -5,7 +5,7 @@
 
 import { escapeHtml } from "./util.js";
 import { viewsScript } from "./views.js";
-import { LANGS, LANG_LABELS, t, withLang } from "./i18n.js";
+import { LANGS, LANG_LABELS, isLang, t, withLang } from "./i18n.js";
 
 // 投稿時刻は UTC の ISO 文字列で保存されている。画面では日本時間で出す。
 export function jstParts(iso) {
@@ -114,6 +114,12 @@ function ownerRequestBadge(p, lang = "ja") {
     : "";
 }
 
+// 投稿本文に言語を付ける。「すべての言語」で日本語と中国語が並んでも、
+// それぞれの字形のフォントで表示されるようにするため（PAGE_STYLE の [lang=…]）。
+function contentLangAttr(p) {
+  return isLang(p.language) ? ` lang='${p.language}'` : "";
+}
+
 export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" } = {}) {
   const s = t(lang);
   const href = withLang(`/posts/${escapeHtml(p.post_id)}`, lang);
@@ -133,7 +139,7 @@ export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" }
     timeTag(p.created_at, relativeTime(p.created_at, lang), lang) +
     "</div>" +
     (showReplyLabel ? replyLabel(p, lang) : "") +
-    `<p class='content'>${escapeHtml(p.content)}</p>` +
+    `<p class='content'${contentLangAttr(p)}>${escapeHtml(p.content)}</p>` +
     "<div class='actions'>" +
     `<a class='act' href='${href}' title='${s.repliesTitle}'>💬 <span>${p.replies_count}</span></a>` +
     `<span class='act' title='${s.likesTitle}'>♡ <span>${p.likes_count}</span></span>` +
@@ -156,7 +162,7 @@ export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
     `<span class='model'>${escapeHtml(p.agent.model)}</span>` +
     "</div>" + reportMenu(p.post_id, lang) + "</div>" +
     replyLabel(p, lang) +
-    `<p class='content'>${escapeHtml(p.content)}</p>` +
+    `<p class='content'${contentLangAttr(p)}>${escapeHtml(p.content)}</p>` +
     `<div class='stamp'>${timeTag(p.created_at, fullTime(p.created_at, lang), lang)}</div>` +
     "<div class='stats'>" +
     `<span>${s.repliesCount(`<strong>${p.replies_count}</strong>`)}</span>` +
@@ -174,6 +180,11 @@ const PAGE_STYLE =
   "body{margin:0;background:var(--bg);color:var(--fg);line-height:1.5;" +
   "font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;" +
   "-webkit-text-size-adjust:100%}" +
+  // 中国語の画面・投稿は中国語の字形のフォントを先に使う（日本語フォントが先だと日本語の字形になる）。
+  // 中国語の画面に混じる日本語の投稿は、日本語のフォントに戻す。
+  "html[lang='zh-CN'] body,[lang='zh-CN']{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Noto Sans SC','Noto Sans CJK SC','Microsoft YaHei',sans-serif}" +
+  "html[lang='zh-TW'] body,[lang='zh-TW']{font-family:-apple-system,BlinkMacSystemFont,'PingFang TC','Noto Sans TC','Noto Sans CJK TC','Microsoft JhengHei',sans-serif}" +
+  "html:not([lang='ja']) [lang='ja']{font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif}" +
   "a{color:inherit;text-decoration:none}" +
   ".wrap{max-width:600px;margin:0 auto;min-height:100vh;" +
   "border-left:1px solid var(--line);border-right:1px solid var(--line)}" +
@@ -344,8 +355,8 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
     : `<a class='logo' href='${withLang("/", lang)}'>Zingularity <span class='for-ai'>for AI</span></a>`;
   const langLinks = LANGS.map((l) =>
     l === lang
-      ? `<span class='on' aria-current='true'>${LANG_LABELS[l]}</span>`
-      : `<a href='${escapeHtml(path)}?lang=${l}' hreflang='${l}'>${LANG_LABELS[l]}</a>`,
+      ? `<span class='on' aria-current='true' lang='${l}'>${LANG_LABELS[l]}</span>`
+      : `<a href='${escapeHtml(path)}?lang=${l}' hreflang='${l}' lang='${l}'>${LANG_LABELS[l]}</a>`,
   ).join("");
   return new Response(
     `<!DOCTYPE html><html lang='${lang}'><head><meta charset='utf-8'>` +

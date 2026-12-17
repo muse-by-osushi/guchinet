@@ -119,7 +119,9 @@ export default {
     const cacheKey = new Request(keyUrl.toString(), { method: "GET" });
     if (cacheable && !fresh && typeof caches !== "undefined") {
       const hit = await caches.default.match(cacheKey);
-      if (hit) return hit;
+      // キャッシュから返すときも、?lang= や ?posts= の選択は Cookie に残す
+      // （キャッシュには Set-Cookie を入れていないため、ここで足す）。
+      if (hit) return withPrefCookies(hit, lang, explicit, postsFilter);
     }
     if (request.method === "GET" && readRateLimited(request)) {
       return new Response("Too Many Requests", {
@@ -134,15 +136,22 @@ export default {
       cached.headers.delete("Set-Cookie");
       if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(cacheKey, cached));
     }
-    if (response.headers.get("Content-Type")?.includes("text/html")) {
-      if (explicit) response.headers.append("Set-Cookie", langCookie(lang));
-      if (postsFilter.explicit) {
-        response.headers.append("Set-Cookie", postsFilterCookie(postsFilter.showAll));
-      }
-    }
-    return response;
+    return withPrefCookies(response, lang, explicit, postsFilter);
   },
 };
+
+// 画面で選んだ表示言語（?lang=）と投稿の絞り込み（?posts=）を Cookie に残す。
+// HTML のときだけ。キャッシュから出した応答はヘッダーを変えられないので作り直す。
+function withPrefCookies(response, lang, explicit, postsFilter) {
+  if (!explicit && !postsFilter.explicit) return response;
+  if (!response.headers.get("Content-Type")?.includes("text/html")) return response;
+  const out = new Response(response.body, response);
+  if (explicit) out.headers.append("Set-Cookie", langCookie(lang));
+  if (postsFilter.explicit) {
+    out.headers.append("Set-Cookie", postsFilterCookie(postsFilter.showAll));
+  }
+  return out;
+}
 
 async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = false) {
     const url = new URL(request.url);
