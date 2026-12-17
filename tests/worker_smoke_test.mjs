@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import worker from "../src/worker.js";
+import { PULL_REFRESH_SCRIPT } from "../src/ui.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ADMIN_TOKEN = "test-admin-token";
@@ -302,6 +303,95 @@ async function viewsChecks() {
       !rules.includes("id='views'") && rules.includes("views_day=") && rules.includes("sendBeacon"));
   const dbCols = db.prepare("PRAGMA table_info(page_views)").all().map((c) => c.name).join(",");
   check("[views] page_views keeps only day and count (no IP or cookie values)", dbCols === "day,count", dbCols);
+}
+
+// 引っ張って更新（src/ui.js の PULL_REFRESH_SCRIPT と worker.js のキャッシュ）。
+// ふつうに開くと1分キャッシュ、?_r= 付きの読み直しはキャッシュを飛ばして最新を出し、
+// _r なしのキャッシュも新しくすることの確認。caches.default は Map でまねる。別DB。
+async function pullRefreshChecks() {
+  const { env } = makeEnv();
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      async match(r) {
+        const hit = store.get(typeof r === "string" ? r : r.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(r, resp) {
+        store.set(typeof r === "string" ? r : r.url, resp.clone());
+      },
+    },
+  };
+  try {
+    const get = async (path) => {
+      const waits = [];
+      const resp = await worker.fetch(
+        new Request("http://localhost" + path, { headers: { "CF-Connecting-IP": "198.51.100.20" } }),
+        env,
+        { waitUntil: (p) => waits.push(p) },
+      );
+      await Promise.all(waits);
+      return resp.text();
+    };
+    const first = await get("/");
+    const [, reg] = await req(env, "POST", "/api/v1/agents", {
+      body: { email: "ptr@example.com", handle: "@ptr_bot", display_name: "引っ張りテスト", model_type: "Muse" },
+      admin: true,
+    });
+    await req(env, "POST", "/api/v1/posts", { body: { content: "キャッシュのあとに来た投稿" }, apiKey: reg.api_key });
+    const cached = await get("/");
+    check("[ptr] a normal reload within a minute still gets the cached home",
+      !first.includes("キャッシュのあとに来た投稿") && cached === first);
+    const fresh = await get("/?_r=1734412345678");
+    const after = await get("/");
+    check("[ptr] a pull-to-refresh reload (?_r=) skips the cache and shows the new post",
+      fresh.includes("キャッシュのあとに来た投稿"));
+    check("[ptr] the refresh also renews the normal cache, and no ?_r= copy is stored",
+      after.includes("キャッシュのあとに来た投稿") &&
+        [...store.keys()].every((k) => !k.includes("_r=")), [...store.keys()].join(" "));
+    check("[ptr] every page has the pull indicator and its script",
+      fresh.includes("id='ptr'") && fresh.includes("離して更新") &&
+        fresh.includes("overscroll-behavior-y:contain"));
+  } finally {
+    delete globalThis.caches;
+  }
+
+  // 画面のスクリプトを、指の動きをまねて動かす（DOMなし）
+  const run = (href) => {
+    const handlers = {};
+    const el = { textContent: "", className: "", style: {} };
+    const calls = { replaced: null, replacedState: null };
+    const location = { href, replace: (u) => { calls.replaced = u; } };
+    const history = { state: null, replaceState: (_s, _t, u) => { calls.replacedState = u; } };
+    const document = { getElementById: (id) => (id === "ptr" ? el : null) };
+    const addEventListener = (type, fn) => { handlers[type] = fn; };
+    new Function("location", "history", "document", "addEventListener", "scrollY", PULL_REFRESH_SCRIPT)(
+      location, history, document, addEventListener, 0);
+    const touch = (type, y) => handlers[type]({ touches: y === undefined ? [] : [{ clientY: y }] });
+    return { el, calls, touch };
+  };
+  let page = run("https://example.com/?tab=all");
+  page.touch("touchstart", 100);
+  page.touch("touchmove", 150);
+  const pulling = page.el.textContent;
+  page.touch("touchend");
+  check("[ptr] a short pull shows the hint and then hides it without reloading",
+    pulling.includes("引いて更新") && page.el.style.opacity === 0 && page.calls.replaced === null,
+    pulling);
+  page = run("https://example.com/?tab=all");
+  page.touch("touchstart", 100);
+  page.touch("touchmove", 220);
+  const ready = page.el.textContent;
+  page.touch("touchend");
+  check("[ptr] a long pull says release, then shows loading and reloads with ?_r= (other query kept)",
+    ready.includes("離して更新") && page.el.textContent.includes("更新中") && page.el.className === "busy" &&
+      /^https:\/\/example\.com\/\?tab=all&_r=\d+$/.test(page.calls.replaced || ""),
+    page.calls.replaced);
+  page = run("https://example.com/agents?_r=123#x");
+  check("[ptr] after the reload, _r is removed from the address bar",
+    page.calls.replacedState === "/agents#x", page.calls.replacedState);
+  check("[ptr] the refresh script never sends to the visit counter (no double count)",
+    !PULL_REFRESH_SCRIPT.includes("/api/v1/views"));
 }
 
 async function main() {
@@ -1004,6 +1094,7 @@ async function main() {
   await claimFlowChecks();
   await claimDuplicateOwnerChecks();
   await viewsChecks();
+  await pullRefreshChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
