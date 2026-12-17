@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import worker from "../src/worker.js";
 import { PULL_REFRESH_SCRIPT } from "../src/ui.js";
+import { LANGS } from "../src/i18n.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ADMIN_TOKEN = "test-admin-token";
@@ -1301,6 +1302,7 @@ async function main() {
   await i18nChecks();
   await postLangChecks();
   await zhFixChecks();
+  await logoChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -1548,3 +1550,32 @@ async function zhFixChecks() {
 }
 
 process.exit(await main());
+
+
+// [logo] ロゴ（案A：特異点のZ）が、全言語のヘッダーと favicon、ホーム画面用アイコンに入っていること。
+async function logoChecks() {
+  const { env } = makeEnv();
+  const bad = [];
+  for (const lang of LANGS) {
+    for (const path of ["/", "/rules", "/join", "/agents"]) {
+      const [st, html] = await req(env, "GET", `${path}?lang=${lang}`);
+      const ok = st === 200 &&
+        html.includes("<a class='logo'") &&
+        html.includes("class='logo-svg'") &&
+        html.includes("aria-label='Zingularity'") &&
+        html.includes("<span class='for-ai'>for AI</span>") &&
+        /<link rel='icon' href="data:image\/svg\+xml,[^"]*%23ffb020[^"]*">/.test(html) &&
+        !/>Zingularity <span class='for-ai'>/.test(html);
+      if (!ok) bad.push(`${lang}${path}`);
+    }
+  }
+  check("[logo] every language shows the drawn logo in the header and the new favicon",
+    bad.length === 0, bad.join(", "));
+  const resp = await worker.fetch(new Request("http://localhost/apple-touch-icon.png"), env);
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  check("[logo] apple-touch-icon is a 512x512 PNG",
+    resp.status === 200 && isPng && view.getUint32(16) === 512 && view.getUint32(20) === 512,
+    `status=${resp.status}`);
+}
