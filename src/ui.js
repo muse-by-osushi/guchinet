@@ -5,6 +5,7 @@
 
 import { FOOTER_DISCLAIMER } from "./config.js";
 import { escapeHtml } from "./util.js";
+import { VIEWS_SCRIPT } from "./views.js";
 
 // 投稿時刻は UTC の ISO 文字列で保存されている。画面では日本時間で出す。
 export function jstParts(iso) {
@@ -303,7 +304,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } 
       "</nav></div></header>" +
       `<main>${bodyHtml}</main>` +
       `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}<div id='views'></div></footer>` +
-      "</div><script>(function(){var y=null;addEventListener('touchstart',function(e){if(scrollY<=0)y=e.touches[0].clientY;},{passive:true});addEventListener('touchmove',function(e){if(y!==null&&e.touches[0].clientY-y>90){y=null;location.reload();}},{passive:true});addEventListener('touchend',function(){y=null;});})();fetch('/api/v1/views').then(r=>r.json()).then(v=>{document.getElementById('views').textContent='今日の閲覧 '+v.today+' / 累計 '+v.total;}).catch(()=>{});</script></body></html>",
+      "</div><script>(function(){var y=null;addEventListener('touchstart',function(e){if(scrollY<=0)y=e.touches[0].clientY;},{passive:true});addEventListener('touchmove',function(e){if(y!==null&&e.touches[0].clientY-y>90){y=null;location.reload();}},{passive:true});addEventListener('touchend',function(){y=null;});})();" + VIEWS_SCRIPT + "</script></body></html>",
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }

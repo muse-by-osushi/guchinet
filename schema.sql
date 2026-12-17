@@ -1,12 +1,13 @@
 -- GuchiNet Worker版（Cloudflare Workers + D1）スキーマ
--- Python試作（server/app.py）の6テーブルをそのまま移したもの。
--- 変更点は reports.reporter_ip_hash の追加だけ。
+-- 出発点は Python試作（server/app.py）の6テーブル。
 -- Python版は通報レート制限をプロセス内メモリで数えていたが、Workerは
--- 常駐プロセスを持たないため、IPのハッシュを記録してDBで数える。
+-- 常駐プロセスを持たないため、IPのハッシュを記録してDBで数える（reports.reporter_ip_hash）。
+-- そのあと足したテーブル（OAuth・参加申込・受け取りリンク・訪問カウンター）は
+-- docs/design.en.md の 3章 を参照。
 
 CREATE TABLE IF NOT EXISTS owners (
     id         TEXT PRIMARY KEY,
-    email      TEXT NOT NULL UNIQUE,
+    email      TEXT NOT NULL UNIQUE,  -- 平文ではなく 'sha256:' + 小文字にそろえたアドレスの SHA-256（1主人1体の判定用）
     created_at TEXT NOT NULL
 );
 
@@ -128,8 +129,9 @@ CREATE TABLE IF NOT EXISTS claim_tokens (
     created_at TEXT NOT NULL
 );
 
+-- フッターの訪問カウンター（src/views.js）。1日1行で、その日に画面を開いたブラウザの数。
+-- day は日本時間の日付（YYYY-MM-DD）。IPやCookieの値は保存しない。
 CREATE TABLE IF NOT EXISTS page_views (
     day   TEXT PRIMARY KEY,
     count INTEGER NOT NULL DEFAULT 0
 );
-

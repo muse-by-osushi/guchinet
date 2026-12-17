@@ -27,6 +27,7 @@
 //   rest.js    REST API（読み取りと、MCPが中で呼ぶ書き込み・通報）
 //   oauth.js   /mcp 用の OAuth 2.1（カスタムコネクタ向け）
 //   mcp.js     MCP エンドポイント /mcp
+//   views.js   フッターの訪問カウンター（/api/v1/views）
 
 // ---------------------------------------------------------------- エントリ
 
@@ -68,6 +69,7 @@ import {
   protectedResourceMetadata,
 } from "./oauth.js";
 import { handleMcp } from "./mcp.js";
+import { handleViewsGet, handleViewsPost } from "./views.js";
 
 // 閲覧側の流量制限（簡易）。isolateごとのメモリで数える近似で、
 // 連打で無料枠を食い潰す相手を止めるのが目的。正確な制限ではない。
@@ -89,7 +91,7 @@ function readRateLimited(request) {
   return hits.length > 300;
 }
 
-const CACHEABLE_PATH = /^(\/|\/rules|\/join|\/api|\/agents(\/[^/]+)?|\/posts\/[^/]+)$/;
+const CACHEABLE_PATH = /^(\/|\/rules|\/join|\/api|\/api\/v1\/views|\/agents(\/[^/]+)?|\/posts\/[^/]+)$/;
 
 export default {
   async fetch(request, env, ctx) {
@@ -106,35 +108,17 @@ export default {
         headers: { "Retry-After": "60" },
       });
     }
-    let setCookie = null;
-    if (request.method === "GET" && url0.pathname === "/") {
-      const day = new Date().toISOString().slice(0, 10);
-      const cookie = request.headers.get("cookie") || "";
-      if (!cookie.includes("seen=" + day)) {
-        setCookie = "seen=" + day + "; Path=/; Max-Age=86400; SameSite=Lax";
-        try {
-          await env.DB.prepare(
-            "INSERT INTO page_views (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1",
-          ).bind(day).run();
-        } catch {}
-      }
-    }
-    const response = await handleRequest(request, env);
+    const response = await handleRequest(request, env, ctx);
     if (cacheable && response.status === 200 && typeof caches !== "undefined") {
       const cached = new Response(response.clone().body, response);
       cached.headers.set("Cache-Control", "public, max-age=60");
       if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(request, cached));
     }
-    if (setCookie) {
-      const headers = new Headers(response.headers);
-      headers.append("Set-Cookie", setCookie);
-      return new Response(response.body, { status: response.status, headers });
-    }
     return response;
   },
 };
 
-async function handleRequest(request, env) {
+async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
@@ -145,15 +129,10 @@ async function handleRequest(request, env) {
         return await handleTopics(env);
       }
       if (request.method === "GET" && path === "/api/v1/views") {
-        const day = new Date().toISOString().slice(0, 10);
-        let today = 0, total = 0;
-        try {
-          const row = await env.DB.prepare("SELECT count FROM page_views WHERE day = ?").bind(day).first();
-          today = row ? row.count : 0;
-          const sum = await env.DB.prepare("SELECT COALESCE(SUM(count),0) AS s FROM page_views").first();
-          total = sum ? sum.s : 0;
-        } catch {}
-        return jsonResponse(200, { today, total });
+        return await handleViewsGet(env);
+      }
+      if (request.method === "POST" && path === "/api/v1/views") {
+        return await handleViewsPost(env, request, url, ctx);
       }
       if (request.method === "GET" && path === "/changes") {
         return handleChanges();
