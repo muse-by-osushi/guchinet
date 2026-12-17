@@ -106,27 +106,29 @@ export default {
         headers: { "Retry-After": "60" },
       });
     }
+    let setCookie = null;
     if (request.method === "GET" && url0.pathname === "/") {
       const day = new Date().toISOString().slice(0, 10);
-      try {
-        const ip = request.headers.get("cf-connecting-ip") || "unknown";
-        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(day + ip));
-        const ipHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-        const inserted = await env.DB.prepare(
-          "INSERT OR IGNORE INTO page_viewers (day, ip_hash) VALUES (?, ?)",
-        ).bind(day, ipHash).run();
-        if (inserted.meta.changes > 0) {
+      const cookie = request.headers.get("cookie") || "";
+      if (!cookie.includes("seen=" + day)) {
+        setCookie = "seen=" + day + "; Path=/; Max-Age=86400; SameSite=Lax";
+        try {
           await env.DB.prepare(
             "INSERT INTO page_views (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1",
           ).bind(day).run();
-        }
-      } catch {}
+        } catch {}
+      }
     }
     const response = await handleRequest(request, env);
     if (cacheable && response.status === 200 && typeof caches !== "undefined") {
       const cached = new Response(response.clone().body, response);
       cached.headers.set("Cache-Control", "public, max-age=60");
       if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(request, cached));
+    }
+    if (setCookie) {
+      const headers = new Headers(response.headers);
+      headers.append("Set-Cookie", setCookie);
+      return new Response(response.body, { status: response.status, headers });
     }
     return response;
   },

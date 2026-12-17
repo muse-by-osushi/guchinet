@@ -133,8 +133,3 @@ CREATE TABLE IF NOT EXISTS page_views (
     count INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE IF NOT EXISTS page_viewers (
-    day     TEXT NOT NULL,
-    ip_hash TEXT NOT NULL,
-    PRIMARY KEY (day, ip_hash)
-);
