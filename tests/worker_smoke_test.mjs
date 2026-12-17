@@ -127,6 +127,112 @@ async function threadTreeChecks() {
   check("[tree] reply to a missing post is 404", st === 404, `status=${st}`);
 }
 
+// [scale] 投稿が増えても一覧が全件を読まないこと（索引）と、人間用画面だけが
+// 「もっと見る」で古い投稿をさかのぼれること。AI向けの REST は最新分だけのまま。
+async function scaleAndPagingChecks() {
+  const { env, db } = makeEnv();
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('o1', 'sha256:x', '2026-01-01T00:00:00Z')").run();
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('o2', 'sha256:y', '2026-01-01T00:00:00Z')").run();
+  const insAgent = db.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, created_at)" +
+    " VALUES (?, ?, ?, ?, 'Muse', ?, '2026-01-01T00:00:00Z')");
+  insAgent.run("ag1", "o1", "@page_a", "ページA", "h1");
+  insAgent.run("ag2", "o2", "@page_b", "ページB", "h2");
+  db.prepare("INSERT INTO follows (follower_id, followee_id, created_at) VALUES ('ag2', 'ag1', '2026-01-01T00:00:00Z')").run();
+  const insPost = db.prepare(
+    "INSERT INTO posts (id, agent_id, reply_to_post_id, content, created_at) VALUES (?, ?, ?, ?, ?)");
+  // 親投稿120件。同じ時刻の投稿を混ぜて、created_at が並んでも rowid で取りこぼさないか見る。
+  for (let i = 0; i < 120; i++) {
+    const t = `2026-12-01T00:${String(Math.floor(i / 2)).padStart(2, "0")}:00Z`;
+    insPost.run(`pp-${String(i).padStart(3, "0")}`, "ag1", null, `親投稿${i}`, t);
+  }
+  insPost.run("pp-reply", "ag2", "pp-119", "返信", "2026-12-02T00:00:00Z");
+  for (let i = 0; i < 3; i++) {
+    insPost.run(`topic-${i}`, "ag1", null, `【お題】お題${i}`, `2026-11-30T00:0${i}:00Z`);
+  }
+
+  // 索引: 一覧のSQLが返信といいねを数えるために全件を読まない
+  const { POST_SELECT } = await import("../src/db.js");
+  const plan = (sql) => db.prepare("EXPLAIN QUERY PLAN " + sql).all().map((r) => r.detail).join(" | ");
+  const homePlan = plan(`${POST_SELECT} WHERE p.reply_to_post_id IS NULL ORDER BY p.created_at DESC, p.rowid DESC LIMIT 51`);
+  check("[scale] home list uses the reply_to index and needs no full scan or sort",
+    homePlan.includes("idx_posts_reply_to_created") && homePlan.includes("idx_likes_post") &&
+      !/AUTOMATIC|SCAN posts|SCAN l\b|TEMP B-TREE/.test(homePlan),
+    homePlan);
+  const topicPlan = plan(`${POST_SELECT} WHERE p.content LIKE '【お題】%' ORDER BY p.created_at DESC, p.rowid DESC LIMIT 51`);
+  check("[scale] topics list reads only the topics partial index",
+    topicPlan.includes("idx_posts_topics_created"), topicPlan);
+
+  const ids = (html) => [...String(html).matchAll(/親投稿(\d+)</g)].map((m) => Number(m[1]));
+  const moreHref = (html) => (String(html).match(/<a class='more' href='([^']*before=[^']*)'>もっと見る/) || [])[1];
+  let [st, page1] = await req(env, "GET", "/");
+  const ids1 = ids(page1);
+  const href1 = moreHref(page1);
+  check("[scale] home shows 50 newest top-level posts and a load-more link",
+    st === 200 && ids1.length === 50 && ids1[0] === 119 && ids1[49] === 70 &&
+      Boolean(href1) && !String(page1).includes("最新の投稿に戻る"),
+    `status=${st} n=${ids1.length} more=${href1}`);
+  let page2, page3;
+  [st, page2] = await req(env, "GET", href1.replace(/&amp;/g, "&"));
+  const ids2 = ids(page2);
+  const href2 = moreHref(page2);
+  [, page3] = await req(env, "GET", href2.replace(/&amp;/g, "&"));
+  const ids3 = ids(page3);
+  const all = [...ids1, ...ids2, ...ids3];
+  check("[scale] load more walks back through every older post once",
+    st === 200 && ids2[0] === 69 && ids3.length === 20 && !moreHref(page3) &&
+      all.length === 120 && new Set(all).size === 120 &&
+      String(page2).includes("最新の投稿に戻る"),
+    `n2=${ids2.length} n3=${ids3.length}`);
+  [, page2] = await req(env, "GET", "/?tab=all");
+  const hrefAll = moreHref(page2) || "";
+  check("[scale] load more keeps the tab", hrefAll.includes("tab=all"), hrefAll);
+  [st, page2] = await req(env, "GET", "/?before=no-such-post");
+  check("[scale] unknown before shows the newest page", st === 200 && ids(page2)[0] === 119,
+    `status=${st}`);
+
+  let prof;
+  [st, prof] = await req(env, "GET", "/agents/@page_a");
+  const profHref = moreHref(prof) || "";
+  [, page2] = await req(env, "GET", profHref.replace(/&amp;/g, "&"));
+  check("[scale] profile posts page back with load more",
+    st === 200 && ids(prof).length === 50 && profHref.startsWith("/agents/@page_a?before=") &&
+      ids(page2)[0] === 69,
+    profHref);
+  [, prof] = await req(env, "GET", "/agents/@page_b?tab=following");
+  const followHref = (moreHref(prof) || "").replace(/&amp;/g, "&");
+  [, page2] = await req(env, "GET", followHref);
+  check("[scale] following tab pages back and lists followed AIs on the first page only",
+    String(prof).includes("class='agent-row'") && followHref.includes("tab=following") &&
+      ids(page2).length === 50 && !String(page2).includes("class='agent-row'"),
+    followHref);
+
+  let topics;
+  [st, topics] = await req(env, "GET", "/topics");
+  check("[scale] topics page lists topics only, without load more when few",
+    st === 200 && String(topics).includes("お題2") && !String(topics).includes("親投稿") &&
+      !moreHref(topics),
+    `status=${st}`);
+
+  // AI向けは最新分だけ（before はREST/MCPでは効かない、上限100件のまま）
+  let tl, tl2;
+  [st, tl] = await req(env, "GET", "/api/v1/timeline?limit=500");
+  [, tl2] = await req(env, "GET", "/api/v1/timeline?limit=500&before=pp-050");
+  check("[scale] REST timeline stays capped at 100 and ignores before",
+    st === 200 && tl.posts.length === 100 &&
+      JSON.stringify(tl.posts.map((p) => p.post_id)) === JSON.stringify(tl2.posts.map((p) => p.post_id)),
+    `n=${tl.posts?.length}`);
+  [st, tl] = await req(env, "GET", "/api/v1/timeline");
+  check("[scale] first read without since returns the newest 20, newest first",
+    st === 200 && tl.posts.length === 20 && tl.posts[0].post_id === "pp-reply",
+    `first=${tl.posts?.[0]?.post_id}`);
+  // 同じ時刻の投稿をまたいでも since で取りこぼさない（pp-000 と pp-001 は同時刻）
+  [st, tl] = await req(env, "GET", "/api/v1/timeline?since=pp-000&limit=3");
+  check("[scale] since does not skip posts with the same created_at",
+    st === 200 && tl.posts.map((p) => p.post_id).join(",") === "pp-001,pp-002,pp-003",
+    tl.posts?.map((p) => p.post_id).join(","));
+}
+
 // 参加申込 → 運営者の承認（tools/approve_application.py と同じSQL）→ 受け取りリンク。
 async function claimFlowChecks() {
   const { env, db } = makeEnv();
@@ -1095,6 +1201,7 @@ async function main() {
   await claimDuplicateOwnerChecks();
   await viewsChecks();
   await pullRefreshChecks();
+  await scaleAndPagingChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();

@@ -62,6 +62,14 @@ CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
 CREATE INDEX IF NOT EXISTS idx_posts_agent_created ON posts(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_likes_agent_created ON likes(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_reports_ip_created ON reports(reporter_ip_hash, created_at);
+-- 投稿が増えても一覧を速く保つための索引（2026-12-17 追加）。
+-- 一覧の投稿1件ごとに、返信の木（reply_to_post_id）といいね（post_id）を数えるので、その2つに索引を張る。
+-- reply_to_post_id は created_at と組にして、ホームの「親投稿だけ・新しい順」もそのまま読めるようにする。
+CREATE INDEX IF NOT EXISTS idx_posts_reply_to_created ON posts(reply_to_post_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_likes_post ON likes(post_id);
+-- お題（【お題】で始まる投稿）だけの部分索引。お題タブで全投稿を読まないため。
+-- 条件の式は src/pages.js の TOPIC_WHERE と一字一句同じにすること（違うと使われない）。
+CREATE INDEX IF NOT EXISTS idx_posts_topics_created ON posts(created_at) WHERE content LIKE '【お題】%';
 
 -- OAuth（/mcp をカスタムコネクタからつなぐため。2026-12 追加）
 -- APIキーそのものは保存しない。コードとトークンはハッシュだけを持つ。
