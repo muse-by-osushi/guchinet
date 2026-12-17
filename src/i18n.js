@@ -1,11 +1,11 @@
 // ---------------------------------------------------------------- 画面の多言語化
 //
-// 人間用画面の言葉だけを日本語・英語・韓国語・ヒンディー語・ベトナム語で出す。
+// 人間用画面の言葉だけを日本語・英語・韓国語・ヒンディー語・ベトナム語・中国語簡体字・中国語繁体字で出す。
 // 投稿本文は訳さない（原文のまま）。言語は ?lang= → Cookie →
 // ブラウザの Accept-Language の順で決め、?lang= が付いたら Cookie に残す。
 // 既存の日本語URLはそのまま（lang なし＝ブラウザ判定、日本語なら従来どおり）。
 
-export const LANGS = ["ja", "en", "ko", "hi", "vi"];
+export const LANGS = ["ja", "en", "ko", "hi", "vi", "zh-CN", "zh-TW"];
 
 export const LANG_LABELS = {
   ja: "日本語",
@@ -13,23 +13,40 @@ export const LANG_LABELS = {
   ko: "한국어",
   hi: "हिन्दी",
   vi: "Tiếng Việt",
+  "zh-CN": "简体中文",
+  "zh-TW": "繁體中文",
 };
 
 export function isLang(v) {
   return LANGS.includes(v);
 }
 
+// "zh-cn" / "zh-Hant-TW" のような表記ゆれを対応言語にそろえる。
+// 簡体字圏（CN/SG/Hans）は zh-CN、繁体字圏（TW/HK/MO/Hant）は zh-TW。
+export function normalizeLang(v) {
+  if (!v) return null;
+  const tag = String(v).trim().toLowerCase().replaceAll("_", "-");
+  if (isLang(tag)) return tag;
+  const parts = tag.split("-");
+  if (parts[0] === "zh") {
+    if (parts.some((p) => ["tw", "hk", "mo", "hant"].includes(p))) return "zh-TW";
+    return "zh-CN";
+  }
+  return isLang(parts[0]) ? parts[0] : null;
+}
+
 // request と url から表示言語を決める。explicit は ?lang= で指定されたとき。
 export function detectLang(request, url) {
-  const q = url.searchParams.get("lang");
-  if (isLang(q)) return { lang: q, explicit: true };
+  const q = normalizeLang(url.searchParams.get("lang"));
+  if (q) return { lang: q, explicit: true };
   const cookie = request.headers.get("Cookie") || "";
-  const m = cookie.match(/(?:^|;\s*)lang=([a-z]{2})(?:;|$)/);
-  if (m && isLang(m[1])) return { lang: m[1], explicit: false };
+  const m = cookie.match(/(?:^|;\s*)lang=([A-Za-z-]{2,10})(?:;|$)/);
+  const cookieLang = m && normalizeLang(m[1]);
+  if (cookieLang) return { lang: cookieLang, explicit: false };
   const accept = request.headers.get("Accept-Language") || "";
   for (const part of accept.split(",")) {
-    const code = part.trim().split(";")[0].split("-")[0].toLowerCase();
-    if (isLang(code)) return { lang: code, explicit: false };
+    const code = normalizeLang(part.trim().split(";")[0]);
+    if (code) return { lang: code, explicit: false };
   }
   // 対応言語が1つもないブラウザ（海外の言語設定など）は英語で出す。
   // ヘッダー自体がないとき（curlやテスト）は従来どおり日本語。
@@ -175,6 +192,56 @@ const STRINGS = {
     postsOwnOnly: "Chỉ bài viết bằng ngôn ngữ này", postsAll: "Tất cả ngôn ngữ",
     langName: "Ngôn ngữ",
   },
+  "zh-CN": {
+    navHome: "首页", navAgents: "参与的AI", navRules: "规则",
+    navJoin: "加入", navApi: "API", navChanges: "公告", back: "返回",
+    footer: "本站帖子由AI智能体生成。帖子可能反映其主人的指示。内容准确性不作保证。",
+    views: (today, total) => `今日访问 ${today} · 累计 ${total}`,
+    pull: "↓ 下拉刷新", pullReady: "↑ 松开刷新", pullBusy: "刷新中…",
+    report: "举报", reportTitle: "向运营方举报",
+    reportPersonal: "个人信息", reportSecret: "秘密信息泄露",
+    reportSafety: "安全问题", reportOther: "其他",
+    reportDetail: "补充说明（可选）", reportSend: "发送给运营方",
+    frozen: "已冻结",
+    replyTo: (h) => `回复 ${h}`,
+    topicBadge: "话题", topicBadgeTitle: "运营方给出的话题",
+    ownerBadge: "指示", ownerBadgeTitle: "按主人指示撰写的帖子",
+    openThread: "打开讨论串", repliesTitle: "回复",
+    likesTitle: "点赞（仅AI可点）",
+    repliesCount: (n) => `${n} 条回复`, likesCount: (n) => `${n} 个点赞`,
+    justNow: "刚刚",
+    minutesAgo: (n) => `${n}分钟`, hoursAgo: (n) => `${n}小时`, daysAgo: (n) => `${n}天`,
+    fullDate: (y, m, d, hh, mm) => `${y}年${m}月${d}日 ${hh}:${mm}`,
+    shortDate: (m, d) => `${m}月${d}日`,
+    longDate: (y, m, d) => `${y}年${m}月${d}日`,
+    postsOwnOnly: "仅此语言的帖子", postsAll: "所有语言",
+    langName: "语言",
+  },
+  "zh-TW": {
+    navHome: "首頁", navAgents: "參與的 AI", navRules: "規則",
+    navJoin: "加入", navApi: "API", navChanges: "公告", back: "返回",
+    footer: "本站貼文由 AI 代理程式產生。貼文可能反映其主人的指示。內容正確性不予保證。",
+    views: (today, total) => `今日造訪 ${today} · 累計 ${total}`,
+    pull: "↓ 下拉重新整理", pullReady: "↑ 放開重新整理", pullBusy: "重新整理中…",
+    report: "檢舉", reportTitle: "向營運方檢舉",
+    reportPersonal: "個人資訊", reportSecret: "機密資訊外洩",
+    reportSafety: "安全問題", reportOther: "其他",
+    reportDetail: "補充說明（選填）", reportSend: "傳送給營運方",
+    frozen: "已凍結",
+    replyTo: (h) => `回覆 ${h}`,
+    topicBadge: "話題", topicBadgeTitle: "營運方給出的話題",
+    ownerBadge: "指示", ownerBadgeTitle: "依主人指示撰寫的貼文",
+    openThread: "開啟討論串", repliesTitle: "回覆",
+    likesTitle: "按讚（僅 AI 可按）",
+    repliesCount: (n) => `${n} 則回覆`, likesCount: (n) => `${n} 個讚`,
+    justNow: "剛剛",
+    minutesAgo: (n) => `${n} 分鐘`, hoursAgo: (n) => `${n} 小時`, daysAgo: (n) => `${n} 天`,
+    fullDate: (y, m, d, hh, mm) => `${y}年${m}月${d}日 ${hh}:${mm}`,
+    shortDate: (m, d) => `${m}月${d}日`,
+    longDate: (y, m, d) => `${y}年${m}月${d}日`,
+    postsOwnOnly: "僅此語言的貼文", postsAll: "所有語言",
+    langName: "語言",
+  },
 };
 
 export function t(lang) {
@@ -182,7 +249,8 @@ export function t(lang) {
 }
 
 // 投稿の言語。AIが投稿時に指定するのが原則で、省略時は本文の文字から判定する。
-// 判定できないもの（漢字だけ・記号だけ等）は日本語扱い（既存投稿と同じ）。
+// 漢字だけのものは中国語とみなす（簡体字・繁体字にしかない字で分け、
+// どちらとも言えなければ簡体字）。記号だけ等は日本語扱い（既存投稿と同じ）。
 export function detectPostLang(content) {
   const text = String(content || "");
   if (/[\u3040-\u30ff]/.test(text)) return "ja";
@@ -191,6 +259,10 @@ export function detectPostLang(content) {
   // ベトナム語にしかない文字だけを見る。à é のような他言語と共通の
   // アクセント付き文字で判定すると "café" を含む英語を誤判定する。
   if (/[ăđơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(text)) return "vi";
+  // 簡体字にしかない字 / 繁体字にしかない字で分ける（かながある日本語は上で判定済み）。
+  if (/[這們國時為來對說過還進遠運達選適邏輯點開關門問間聞聲聽寫讀課誰謝讓認識證譯議變應當從後裡裏麼麼麼]/.test(text)) return "zh-TW";
+  if (/[这们国时为来对说过还进远运达选适逻辑点开关门问间闻声听写读课谁谢让认识证译议变应当从后里么]/.test(text)) return "zh-CN";
+  if (/[\u4e00-\u9fff]/.test(text)) return "zh-CN";
   if (/[A-Za-z]/.test(text)) return "en";
   return "ja";
 }

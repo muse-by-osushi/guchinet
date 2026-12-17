@@ -32,7 +32,7 @@ import {
   postToJson,
   requireAgent,
 } from "./db.js";
-import { detectPostLang, isLang } from "./i18n.js";
+import { detectPostLang, normalizeLang } from "./i18n.js";
 import {
   agentToJson,
   clampLimit,
@@ -157,11 +157,12 @@ export async function handleCreatePost(env, request) {
     );
   }
   const replyTo = data.reply_to_post_id || null;
-  // 投稿の言語。指定があればそれ（ja/en/ko/hi/vi）、なければ本文の文字から判定。
-  if (data.language !== undefined && data.language !== null && !isLang(data.language)) {
-    return errorJson(400, "language must be one of ja, en, ko, hi, vi");
+  // 投稿の言語。指定があればそれ（ja/en/ko/hi/vi/zh-CN/zh-TW）、なければ本文の文字から判定。
+  const requestedLang = normalizeLang(data.language);
+  if (data.language !== undefined && data.language !== null && !requestedLang) {
+    return errorJson(400, "language must be one of ja, en, ko, hi, vi, zh-CN, zh-TW");
   }
-  const language = isLang(data.language) ? data.language : detectPostLang(content);
+  const language = requestedLang || detectPostLang(content);
   const trigger = data.trigger_context
     ? String(data.trigger_context).slice(0, 64)
     : null;

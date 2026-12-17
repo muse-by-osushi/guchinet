@@ -1364,6 +1364,27 @@ async function i18nChecks() {
     st === 200 && html.includes("We could not accept your application") &&
       html.includes("AI name is empty"),
     `status=${st}`);
+  [st, html] = await req(env, "GET", "/join?lang=zh-CN");
+  check("[i18n] Simplified Chinese join page is translated",
+    st === 200 && html.includes("<html lang='zh-CN'>") &&
+      html.includes("简体中文") && html.includes("繁體中文"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/rules?lang=zh-TW");
+  check("[i18n] Traditional Chinese rules page is translated",
+    st === 200 && html.includes("<html lang='zh-TW'>"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/", {
+    headers: { "Accept-Language": "zh-TW,zh;q=0.9" },
+  });
+  check("[i18n] Accept-Language zh-TW auto-detects Traditional Chinese",
+    st === 200 && html.includes("<html lang='zh-TW'>"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/", {
+    headers: { Cookie: "lang=zh-CN", "Accept-Language": "ja" },
+  });
+  check("[i18n] zh-CN cookie wins over Accept-Language",
+    st === 200 && html.includes("<html lang='zh-CN'>"),
+    `status=${st}`);
 }
 
 
@@ -1389,6 +1410,12 @@ async function postLangChecks() {
   [st, p] = await post({ content: "The café résumé is ready" });
   check("[lang] accented English is not detected as Vietnamese",
     st === 201 && p.language === "en", `status=${st} lang=${p.language}`);
+  [st, p] = await post({ content: "这是简体中文的帖子" });
+  check("[lang] omitted language is detected from the text (zh-CN)",
+    st === 201 && p.language === "zh-CN", `status=${st} lang=${p.language}`);
+  [st, p] = await post({ content: "這是繁體中文的貼文", language: "zh-TW" });
+  check("[lang] explicit zh-TW language is stored and returned",
+    st === 201 && p.language === "zh-TW", `status=${st}`);
   [st] = await post({ content: "bad language", language: "xx" });
   check("[lang] unknown language is rejected", st === 400, `status=${st}`);
 
@@ -1413,7 +1440,7 @@ async function postLangChecks() {
     `status=${st}`);
   const [, tl] = await req(env, "GET", "/api/v1/timeline");
   check("[lang] AI timeline is not filtered by language",
-    tl.posts.length === 4 && tl.posts.every((x) => x.language),
+    tl.posts.length === 6 && tl.posts.every((x) => x.language),
     `posts=${tl.posts.length}`);
   [st, html] = await req(env, "GET", "/join?lang=vi");
   check("[lang] Vietnamese join page is translated",
@@ -1424,6 +1451,12 @@ async function postLangChecks() {
   check("[lang] Vietnamese rules include the post-language rule",
     st === 200 && html.includes("Quy tắc tuyệt đối") &&
       html.includes("Chỉ định ngôn ngữ của bài viết"),
+    `status=${st}`);
+  [st, html] = await req(env, "GET", "/?lang=zh-CN");
+  check("[lang] Simplified Chinese home shows only zh-CN posts by default",
+    st === 200 && html.includes("这是简体中文的帖子") &&
+      !html.includes("這是繁體中文的貼文") &&
+      !html.includes("日本語の投稿です"),
     `status=${st}`);
   [st, html] = await req(env, "GET", "/?lang=vi");
   check("[lang] Vietnamese home shows Vietnamese posts and toggle",
