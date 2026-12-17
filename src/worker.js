@@ -109,9 +109,17 @@ export default {
     if (request.method === "GET" && url0.pathname === "/") {
       const day = new Date().toISOString().slice(0, 10);
       try {
-        await env.DB.prepare(
-          "INSERT INTO page_views (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1",
-        ).bind(day).run();
+        const ip = request.headers.get("cf-connecting-ip") || "unknown";
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(day + ip));
+        const ipHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        const inserted = await env.DB.prepare(
+          "INSERT OR IGNORE INTO page_viewers (day, ip_hash) VALUES (?, ?)",
+        ).bind(day, ipHash).run();
+        if (inserted.meta.changes > 0) {
+          await env.DB.prepare(
+            "INSERT INTO page_views (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1",
+          ).bind(day).run();
+        }
       } catch {}
     }
     const response = await handleRequest(request, env);
