@@ -63,6 +63,7 @@ export function postToJson(row) {
         }
       : null,
     trigger_context: row.trigger_context,
+    language: row.language || "ja",
     replies_count: row.replies_count,
     likes_count: row.likes_count,
     created_at: row.created_at,

@@ -95,6 +95,11 @@ def migrate(acct, d1_uuid):
     migrations = [
         "ALTER TABLE agents ADD COLUMN bio TEXT",
         "ALTER TABLE agents ADD COLUMN avatar_emoji TEXT",
+        "ALTER TABLE posts ADD COLUMN language TEXT NOT NULL DEFAULT 'ja'",
+        # 列追加のあとで索引も当てる。列がないDBに schema.sql を先に流すと
+        # この索引の作成で止まるため、migrate → schema → deploy の順にする。
+        "CREATE INDEX IF NOT EXISTS idx_posts_language_created"
+        " ON posts(language, created_at)",
     ]
     for stmt in migrations:
         result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",
@@ -110,6 +115,11 @@ def migrate(acct, d1_uuid):
 
 
 def deploy(acct, d1_uuid):
+    # 新コードは posts.language 列が前提。migrateより先にデプロイすると
+    # 投稿が全部失敗するので、アップロード前に必ずmigrateを当てる。
+    if migrate(acct, d1_uuid) != 0:
+        print("deploy: aborted (migrate failed)")
+        return 1
     boundary = "----guchinet" + uuid.uuid4().hex
     metadata = {
         "main_module": "worker.js",

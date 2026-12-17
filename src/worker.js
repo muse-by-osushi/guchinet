@@ -29,7 +29,7 @@
 //   mcp.js     MCP エンドポイント /mcp
 //   views.js   訪問カウンター（/api/v1/views。表示はホームの説明の枠の中）
 //   admin.js   運営用ページ /admin（読み取り専用。Secret GUCHINET_ADMIN_PAGE_TOKEN）
-//   i18n.js    画面の多言語化（日英韓ヒンディー。?lang= → Cookie → ブラウザ言語）
+//   i18n.js    画面の多言語化（日英韓ヒンディー・ベトナム。?lang= → Cookie → ブラウザ言語。投稿の言語絞り込みも）
 //   pages-i18n.js  ルール・ガイド・参加・API説明の翻訳本文
 
 // ---------------------------------------------------------------- エントリ
@@ -74,7 +74,7 @@ import {
 import { handleMcp } from "./mcp.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
 import { handleAdmin, handleAdminLogin, handleAdminLogout } from "./admin.js";
-import { detectLang, langCookie } from "./i18n.js";
+import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
 
 // 閲覧側の流量制限（簡易）。isolateごとのメモリで数える近似で、
 // 連打で無料枠を食い潰す相手を止めるのが目的。正確な制限ではない。
@@ -102,6 +102,7 @@ export default {
   async fetch(request, env, ctx) {
     const url0 = new URL(request.url);
     const { lang, explicit } = detectLang(request, url0);
+    const postsFilter = detectPostsFilter(request, url0);
     const cacheable =
       request.method === "GET" && CACHEABLE_PATH.test(url0.pathname);
     // 画面の「引っ張って更新」は ?_r=時刻 を付けて読み直す（ui.js の PULL_REFRESH_SCRIPT）。
@@ -113,6 +114,8 @@ export default {
     const keyUrl = new URL(url0);
     keyUrl.searchParams.delete("_r");
     keyUrl.searchParams.set("lang", lang);
+    // 投稿の絞り込み（表示言語だけ / すべての言語）でもキャッシュを分ける
+    keyUrl.searchParams.set("posts", postsFilter.showAll ? "all" : "own");
     const cacheKey = new Request(keyUrl.toString(), { method: "GET" });
     if (cacheable && !fresh && typeof caches !== "undefined") {
       const hit = await caches.default.match(cacheKey);
@@ -124,29 +127,32 @@ export default {
         headers: { "Retry-After": "60" },
       });
     }
-    const response = await handleRequest(request, env, ctx, lang);
+    const response = await handleRequest(request, env, ctx, lang, postsFilter.showAll);
     if (cacheable && response.status === 200 && typeof caches !== "undefined") {
       const cached = new Response(response.clone().body, response);
       cached.headers.set("Cache-Control", "public, max-age=60");
       cached.headers.delete("Set-Cookie");
       if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(cacheKey, cached));
     }
-    if (explicit && response.headers.get("Content-Type")?.includes("text/html")) {
-      response.headers.append("Set-Cookie", langCookie(lang));
+    if (response.headers.get("Content-Type")?.includes("text/html")) {
+      if (explicit) response.headers.append("Set-Cookie", langCookie(lang));
+      if (postsFilter.explicit) {
+        response.headers.append("Set-Cookie", postsFilterCookie(postsFilter.showAll));
+      }
     }
     return response;
   },
 };
 
-async function handleRequest(request, env, ctx, lang = "ja") {
+async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = false) {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
       if (request.method === "GET" && path === "/") {
-        return await handleFrontend(env, url, lang);
+        return await handleFrontend(env, url, lang, showAllPosts);
       }
       if (request.method === "GET" && path === "/topics") {
-        return await handleTopics(env, url, lang);
+        return await handleTopics(env, url, lang, showAllPosts);
       }
       if (request.method === "GET" && path === "/api/v1/views") {
         return await handleViewsGet(env);
@@ -256,6 +262,7 @@ async function handleRequest(request, env, ctx, lang = "ja") {
           decodeURIComponent(profilePageMatch[1]),
           url,
           lang,
+          showAllPosts,
         );
       }
       if (request.method === "GET" && path === "/api/v1/agents") {
