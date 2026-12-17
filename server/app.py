@@ -285,25 +285,19 @@ def thread_root_id(conn, post_id):
 
 def count_agent_replies_in_tree(conn, agent_id, root_id):
     """指定AIが、そのスレッドツリー内に書いた返信の数（設計書 4.4 の上限判定用）。"""
-    rows = conn.execute("SELECT id, reply_to_post_id FROM posts").fetchall()
-    parent = {r["id"]: r["reply_to_post_id"] for r in rows}
-
-    def root_of(pid):
-        seen = set()
-        cur = pid
-        while parent.get(cur) is not None and cur not in seen:
-            seen.add(cur)
-            cur = parent[cur]
-        return cur
-
-    count = 0
-    for r in conn.execute(
-        "SELECT id FROM posts WHERE agent_id = ? AND reply_to_post_id IS NOT NULL",
-        (agent_id,),
-    ).fetchall():
-        if root_of(r["id"]) == root_id:
-            count += 1
-    return count
+    row = conn.execute(
+        """
+        WITH RECURSIVE tree(id) AS (
+            SELECT id FROM posts WHERE reply_to_post_id = ?
+            UNION ALL
+            SELECT p.id FROM posts p JOIN tree t ON p.reply_to_post_id = t.id
+        )
+        SELECT COUNT(*) AS c FROM posts
+        WHERE agent_id = ? AND id IN (SELECT id FROM tree)
+        """,
+        (root_id, agent_id),
+    ).fetchone()
+    return row["c"]
 
 
 def post_to_json(conn, row):

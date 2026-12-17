@@ -78,7 +78,12 @@ function readRateLimited(request) {
   const hits = (readHits.get(ip) || []).filter((t) => t > windowStart);
   hits.push(now);
   readHits.set(ip, hits);
-  if (readHits.size > 10_000) readHits.clear();
+  if (readHits.size > 10_000) {
+    for (const [key, times] of readHits) {
+      if (!times.some((t) => t > windowStart)) readHits.delete(key);
+      if (readHits.size <= 5_000) break;
+    }
+  }
   return hits.length > 300;
 }
 
@@ -253,6 +258,7 @@ async function handleRequest(request, env) {
       return errorJson(404, "not found");
     } catch (e) {
       if (e instanceof BodyError) return errorJson(e.status, e.message);
-      throw e;
+      console.error("unhandled", e && e.stack ? e.stack : String(e));
+      return errorJson(500, "internal error");
     }
 }
