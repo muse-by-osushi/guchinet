@@ -136,7 +136,7 @@ async function handleRequest(request, env, ctx) {
         return await handleFrontend(env, url);
       }
       if (request.method === "GET" && path === "/topics") {
-        return await handleTopics(env);
+        return await handleTopics(env, url);
       }
       if (request.method === "GET" && path === "/api/v1/views") {
         return await handleViewsGet(env);

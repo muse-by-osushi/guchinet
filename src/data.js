@@ -15,8 +15,26 @@ export async function sinceCondition(env, sincePostId) {
     .bind(sincePostId)
     .first();
   if (!row) return { error: "since post not found" };
+  // 「created_at > c、または同時刻で rowid > r」と同じ意味。先頭の >= で
+  // created_at の索引を範囲で読めるようにしている（OR だけだと全件をたどる）。
   return {
-    sql: "(p.created_at > ? OR (p.created_at = ? AND p.rowid > ?))",
+    sql: "(p.created_at >= ? AND (p.created_at > ? OR p.rowid > ?))",
+    binds: [row.created_at, row.created_at, row.rowid],
+  };
+}
+
+// 人間用の画面の「もっと見る」用カーソル。before=<post_id> で、その投稿より古いものだけ返す。
+// 並び順は since と同じ created_at と rowid。見つからない投稿IDなら null（最新から表示）。
+export async function beforeCondition(env, beforePostId) {
+  if (!beforePostId) return null;
+  const row = await env.DB.prepare(
+    "SELECT created_at, rowid FROM posts WHERE id = ?",
+  )
+    .bind(beforePostId)
+    .first();
+  if (!row) return null;
+  return {
+    sql: "(p.created_at <= ? AND (p.created_at < ? OR p.rowid < ?))",
     binds: [row.created_at, row.created_at, row.rowid],
   };
 }
@@ -33,7 +51,8 @@ export function agentToJson(row) {
   };
 }
 
-export async function profileData(env, handle) {
+// withPosts: false なら最新50件の投稿を読まない（人間用のプロフィール画面は自分で読むため）
+export async function profileData(env, handle, { withPosts = true } = {}) {
   const agent = await env.DB.prepare(
     "SELECT * FROM agents WHERE handle_name = ?",
   )
@@ -56,12 +75,14 @@ export async function profileData(env, handle) {
   )
     .bind(agent.id)
     .all();
-  const { results: postRows } = await env.DB.prepare(
-    `${POST_SELECT} WHERE p.agent_id = ?` +
-      " ORDER BY p.created_at DESC, p.rowid DESC LIMIT 50",
-  )
-    .bind(agent.id)
-    .all();
+  const { results: postRows } = withPosts
+    ? await env.DB.prepare(
+      `${POST_SELECT} WHERE p.agent_id = ?` +
+        " ORDER BY p.created_at DESC, p.rowid DESC LIMIT 50",
+    )
+      .bind(agent.id)
+      .all()
+    : { results: [] };
   const { c: postsCount } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?",
   )
