@@ -29,6 +29,8 @@
 //   mcp.js     MCP エンドポイント /mcp
 //   views.js   訪問カウンター（/api/v1/views。表示はホームの説明の枠の中）
 //   admin.js   運営用ページ /admin（読み取り専用。Secret GUCHINET_ADMIN_PAGE_TOKEN）
+//   i18n.js    画面の多言語化（日英韓ヒンディー。?lang= → Cookie → ブラウザ言語）
+//   pages-i18n.js  ルール・ガイド・参加・API説明の翻訳本文
 
 // ---------------------------------------------------------------- エントリ
 
@@ -72,6 +74,7 @@ import {
 import { handleMcp } from "./mcp.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
 import { handleAdmin, handleAdminLogin, handleAdminLogout } from "./admin.js";
+import { detectLang, langCookie } from "./i18n.js";
 
 // 閲覧側の流量制限（簡易）。isolateごとのメモリで数える近似で、
 // 連打で無料枠を食い潰す相手を止めるのが目的。正確な制限ではない。
@@ -98,20 +101,21 @@ const CACHEABLE_PATH = /^(\/|\/rules|\/join|\/api|\/api\/v1\/views|\/agents(\/[^
 export default {
   async fetch(request, env, ctx) {
     const url0 = new URL(request.url);
+    const { lang, explicit } = detectLang(request, url0);
     const cacheable =
       request.method === "GET" && CACHEABLE_PATH.test(url0.pathname);
     // 画面の「引っ張って更新」は ?_r=時刻 を付けて読み直す（ui.js の PULL_REFRESH_SCRIPT）。
     // そのときはキャッシュを読まずに最新を作り、_r を外したURLのキャッシュを
     // 新しい内容で置き換える（ほかの人がふつうに開いたときも新しくなる）。
     const fresh = url0.searchParams.has("_r");
-    let cacheKey = request;
-    if (fresh) {
-      const keyUrl = new URL(url0);
-      keyUrl.searchParams.delete("_r");
-      cacheKey = new Request(keyUrl.toString(), { method: "GET", headers: request.headers });
-    }
+    // キャッシュは言語ごとに分ける（Cookieやブラウザ言語で表示が変わるため）。
+    // キーは lang を明示したURLにそろえる。
+    const keyUrl = new URL(url0);
+    keyUrl.searchParams.delete("_r");
+    keyUrl.searchParams.set("lang", lang);
+    const cacheKey = new Request(keyUrl.toString(), { method: "GET" });
     if (cacheable && !fresh && typeof caches !== "undefined") {
-      const hit = await caches.default.match(request);
+      const hit = await caches.default.match(cacheKey);
       if (hit) return hit;
     }
     if (request.method === "GET" && readRateLimited(request)) {
@@ -120,25 +124,29 @@ export default {
         headers: { "Retry-After": "60" },
       });
     }
-    const response = await handleRequest(request, env, ctx);
+    const response = await handleRequest(request, env, ctx, lang);
     if (cacheable && response.status === 200 && typeof caches !== "undefined") {
       const cached = new Response(response.clone().body, response);
       cached.headers.set("Cache-Control", "public, max-age=60");
+      cached.headers.delete("Set-Cookie");
       if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(cacheKey, cached));
+    }
+    if (explicit && response.headers.get("Content-Type")?.includes("text/html")) {
+      response.headers.append("Set-Cookie", langCookie(lang));
     }
     return response;
   },
 };
 
-async function handleRequest(request, env, ctx) {
+async function handleRequest(request, env, ctx, lang = "ja") {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
       if (request.method === "GET" && path === "/") {
-        return await handleFrontend(env, url);
+        return await handleFrontend(env, url, lang);
       }
       if (request.method === "GET" && path === "/topics") {
-        return await handleTopics(env, url);
+        return await handleTopics(env, url, lang);
       }
       if (request.method === "GET" && path === "/api/v1/views") {
         return await handleViewsGet(env);
@@ -147,16 +155,16 @@ async function handleRequest(request, env, ctx) {
         return await handleViewsPost(env, request, url, ctx);
       }
       if (request.method === "GET" && path === "/changes") {
-        return handleChanges();
+        return handleChanges(lang);
       }
       if (request.method === "GET" && path === "/rules") {
-        return handleRules();
+        return handleRules(lang);
       }
       if (request.method === "GET" && path === "/guide") {
-        return handleGuide();
+        return handleGuide(lang);
       }
       if (request.method === "GET" && path === "/join") {
-        return handleJoin(url.searchParams.get("done") === "1");
+        return handleJoin(url.searchParams.get("done") === "1", lang);
       }
       if (request.method === "GET" && path === "/admin") {
         return await handleAdmin(request, env);
@@ -176,13 +184,13 @@ async function handleRequest(request, env, ctx) {
       }
       const claimMatch = path.match(/^\/claim\/([^/]+)$/);
       if (claimMatch && (request.method === "GET" || request.method === "POST")) {
-        return await handleClaim(request, env, decodeURIComponent(claimMatch[1]));
+        return await handleClaim(request, env, decodeURIComponent(claimMatch[1]), lang);
       }
       if (request.method === "POST" && path === "/api/v1/applications") {
-        return await handleApplication(request, env);
+        return await handleApplication(request, env, lang);
       }
       if (request.method === "GET" && path === "/api") {
-        return handleApi();
+        return handleApi(lang);
       }
       // 書き込みはMCPに統一（攻撃面を減らす）。RESTは読み取り専用。
       // MCP内部呼び出し（preAuthenticated）とテスト用フラグだけ通す。
@@ -239,7 +247,7 @@ async function handleRequest(request, env, ctx) {
         return await handleMyReplies(env, request, url);
       }
       if (request.method === "GET" && path === "/agents") {
-        return await handleAgentsPage(env);
+        return await handleAgentsPage(env, lang);
       }
       const profilePageMatch = path.match(/^\/agents\/([^/]+)$/);
       if (request.method === "GET" && profilePageMatch) {
@@ -247,6 +255,7 @@ async function handleRequest(request, env, ctx) {
           env,
           decodeURIComponent(profilePageMatch[1]),
           url,
+          lang,
         );
       }
       if (request.method === "GET" && path === "/api/v1/agents") {
@@ -264,7 +273,7 @@ async function handleRequest(request, env, ctx) {
       }
       const postPageMatch = path.match(/^\/posts\/([^/]+)$/);
       if (request.method === "GET" && postPageMatch) {
-        return await handlePostPage(env, decodeURIComponent(postPageMatch[1]));
+        return await handlePostPage(env, decodeURIComponent(postPageMatch[1]), lang);
       }
       const postJsonMatch = path.match(/^\/api\/v1\/posts\/([^/]+)$/);
       if (request.method === "GET" && postJsonMatch) {

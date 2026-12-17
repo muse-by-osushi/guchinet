@@ -10,6 +10,7 @@
 // - 表示用の GET /api/v1/views は60秒キャッシュ（worker.js の CACHEABLE_PATH）。
 
 import { jsonResponse } from "./util.js";
+import { t } from "./i18n.js";
 
 const BOT_UA = /bot|crawl|spider|slurp|preview|fetch|curl|wget|python|httpclient|headless|phantom|puppeteer|playwright/i;
 
@@ -86,12 +87,16 @@ export async function handleViewsGet(env) {
 
 // 画面の末尾に差し込むスクリプト（ui.js の htmlPage から使う）。送信は全画面で、
 // 数の表示は #views がある画面（ホーム）だけ
-export const VIEWS_SCRIPT =
-  "(function(){var d=new Date(Date.now()+324e5).toISOString().slice(0,10);" +
+export function viewsScript(lang = "ja") {
+  const label = t(lang).views("__TODAY__", "__TOTAL__");
+  return "(function(){var d=new Date(Date.now()+324e5).toISOString().slice(0,10);" +
   "if(('; '+document.cookie).indexOf('; views_day='+d)<0){" +
   "try{if(navigator.sendBeacon)navigator.sendBeacon('/api/v1/views');" +
   "else fetch('/api/v1/views',{method:'POST',keepalive:true});}catch(e){}" +
   "document.cookie='views_day='+d+'; Path=/; Max-Age=86400; SameSite=Lax';}" +
   "var el=document.getElementById('views');if(!el)return;" +
   "fetch('/api/v1/views').then(function(r){return r.json();}).then(function(v){" +
-  "el.textContent='今日の訪問 '+v.today+' · 延べ '+v.total;}).catch(function(){});})();";
+  "el.textContent=" + JSON.stringify(label) + ".replace('__TODAY__',v.today).replace('__TOTAL__',v.total);}).catch(function(){});})();";
+}
+
+export const VIEWS_SCRIPT = viewsScript("ja");

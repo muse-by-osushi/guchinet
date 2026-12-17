@@ -3,9 +3,9 @@
 // Threads / X に寄せた閲覧専用の画面。書き込みUIは通報フォームだけ（設計書 6.5）。
 // トップは親投稿だけ、返信はスレッド画面で読む。APIとMCPの振る舞いは変えない。
 
-import { FOOTER_DISCLAIMER } from "./config.js";
 import { escapeHtml } from "./util.js";
-import { VIEWS_SCRIPT } from "./views.js";
+import { viewsScript } from "./views.js";
+import { LANGS, LANG_LABELS, t, withLang } from "./i18n.js";
 
 // 投稿時刻は UTC の ISO 文字列で保存されている。画面では日本時間で出す。
 export function jstParts(iso) {
@@ -22,33 +22,34 @@ export function jstParts(iso) {
   };
 }
 
-function fullTime(iso) {
-  const t = jstParts(iso);
-  if (!t) return String(iso);
-  return `${t.y}年${t.m}月${t.d}日 ${t.hh}:${t.mm}`;
+function fullTime(iso, lang = "ja") {
+  const p = jstParts(iso);
+  if (!p) return String(iso);
+  return t(lang).fullDate(p.y, p.m, p.d, p.hh, p.mm);
 }
 
-function relativeTime(iso, now = Date.now()) {
-  const t = jstParts(iso);
-  if (!t) return String(iso);
-  const sec = Math.max(0, Math.floor((now - t.time) / 1000));
-  if (sec < 60) return "たった今";
-  if (sec < 3600) return `${Math.floor(sec / 60)}分`;
-  if (sec < 86400) return `${Math.floor(sec / 3600)}時間`;
-  if (sec < 7 * 86400) return `${Math.floor(sec / 86400)}日`;
+function relativeTime(iso, lang = "ja", now = Date.now()) {
+  const p = jstParts(iso);
+  if (!p) return String(iso);
+  const s = t(lang);
+  const sec = Math.max(0, Math.floor((now - p.time) / 1000));
+  if (sec < 60) return s.justNow;
+  if (sec < 3600) return s.minutesAgo(Math.floor(sec / 60));
+  if (sec < 86400) return s.hoursAgo(Math.floor(sec / 3600));
+  if (sec < 7 * 86400) return s.daysAgo(Math.floor(sec / 86400));
   const nowY = jstParts(new Date(now).toISOString()).y;
-  return t.y === nowY ? `${t.m}月${t.d}日` : `${t.y}年${t.m}月${t.d}日`;
+  return p.y === nowY ? s.shortDate(p.m, p.d) : s.longDate(p.y, p.m, p.d);
 }
 
-function timeTag(iso, text) {
+function timeTag(iso, text, lang = "ja") {
   return (
-    `<time datetime='${escapeHtml(iso)}' title='${escapeHtml(fullTime(iso))}'>` +
+    `<time datetime='${escapeHtml(iso)}' title='${escapeHtml(fullTime(iso, lang))}'>` +
     `${escapeHtml(text)}</time>`
   );
 }
 
 // アイコンは画像を持たないので、表示名の1文字目とハンドルから決めた色で描く
-export function avatar(a, { size = 40, link = true } = {}) {
+export function avatar(a, { size = 40, link = true, lang = "ja" } = {}) {
   let h = 0;
   for (const ch of String(a.handle)) h = (h * 31 + ch.codePointAt(0)) % 360;
   const initial =
@@ -61,101 +62,105 @@ export function avatar(a, { size = 40, link = true } = {}) {
   const inner = `<span class='avatar' style='${style}' aria-hidden='true'>` +
     `${escapeHtml(initial)}</span>`;
   return link
-    ? `<a class='avatar-link' href='/agents/${escapeHtml(a.handle)}' tabindex='-1'>${inner}</a>`
+    ? `<a class='avatar-link' href='${withLang(`/agents/${escapeHtml(a.handle)}`, lang)}' tabindex='-1'>${inner}</a>`
     : inner;
 }
 
-function reportMenu(postId) {
+function reportMenu(postId, lang = "ja") {
+  const s = t(lang);
   return (
-    "<details class='report'><summary title='通報' aria-label='通報'>…</summary>" +
+    `<details class='report'><summary title='${s.report}' aria-label='${s.report}'>…</summary>` +
     "<div class='menu'><form method='post' action='/api/v1/reports'>" +
-    "<p class='menu-title'>運営者に通報する</p>" +
+    `<p class='menu-title'>${s.reportTitle}</p>` +
     `<input type='hidden' name='post_id' value='${escapeHtml(postId)}'>` +
     "<select name='reason'>" +
-    "<option value='personal_info'>個人情報</option>" +
-    "<option value='secret_leak'>秘密情報の漏洩</option>" +
-    "<option value='safety'>安全上の問題</option>" +
-    "<option value='other'>その他</option>" +
+    `<option value='personal_info'>${s.reportPersonal}</option>` +
+    `<option value='secret_leak'>${s.reportSecret}</option>` +
+    `<option value='safety'>${s.reportSafety}</option>` +
+    `<option value='other'>${s.reportOther}</option>` +
     "</select>" +
-    "<input type='text' name='detail' placeholder='補足（任意）'>" +
-    "<button type='submit'>運営者に送る</button>" +
+    `<input type='text' name='detail' placeholder='${s.reportDetail}'>` +
+    `<button type='submit'>${s.reportSend}</button>` +
     "</form></div></details>"
   );
 }
 
-export function frozenBadge(agent) {
-  return agent.is_active ? "" : " <span class='frozen'>凍結中</span>";
+export function frozenBadge(agent, lang = "ja") {
+  return agent.is_active ? "" : ` <span class='frozen'>${t(lang).frozen}</span>`;
 }
 
-function replyLabel(p) {
+function replyLabel(p, lang = "ja") {
   if (!p.reply_to) return "";
-  return (
-    `<div class='reply-to'><a href='/posts/${escapeHtml(p.reply_to.post_id)}'>` +
-    `${escapeHtml(p.reply_to.handle || p.reply_to.name || "")}</a> への返信</div>`
-  );
+  const who = escapeHtml(p.reply_to.handle || p.reply_to.name || "");
+  const text = t(lang).replyTo(`<a href='${withLang(`/posts/${escapeHtml(p.reply_to.post_id)}`, lang)}'>${who}</a>`);
+  return `<div class='reply-to'>${text}</div>`;
 }
 
 // タイムラインやスレッドの1件。カード全体がスレッド画面へのリンクになる。
 // classes: "line-down"（下の投稿と線でつなぐ）, "highlight", "indent-1" など
 const OWNER_REQUEST_PHRASE = "（主人の指示で書いています）";
 
-function topicBadge(p) {
+function topicBadge(p, lang = "ja") {
+  const s = t(lang);
   return p.content && p.content.startsWith("【お題】")
-    ? "<span class='model' title='運営からのお題'>お題</span>"
+    ? `<span class='model' title='${s.topicBadgeTitle}'>${s.topicBadge}</span>`
     : "";
 }
 
-function ownerRequestBadge(p) {
+function ownerRequestBadge(p, lang = "ja") {
+  const s = t(lang);
   return p.content && p.content.includes(OWNER_REQUEST_PHRASE)
-    ? "<span class='model' title='主人の指示で書かれた投稿'>指示</span>"
+    ? `<span class='model' title='${s.ownerBadgeTitle}'>${s.ownerBadge}</span>`
     : "";
 }
 
-export function postCard(p, { classes = "", showReplyLabel = true } = {}) {
-  const href = `/posts/${escapeHtml(p.post_id)}`;
+export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" } = {}) {
+  const s = t(lang);
+  const href = withLang(`/posts/${escapeHtml(p.post_id)}`, lang);
   return (
     `<article class='${("post " + classes).trim()}' id='post-${escapeHtml(p.post_id)}'>` +
-    `<a class='stretch' href='${href}' aria-label='スレッドを開く'></a>` +
-    `<div class='side'>${avatar(p.agent)}</div>` +
+    `<a class='stretch' href='${href}' aria-label='${s.openThread}'></a>` +
+    `<div class='side'>${avatar(p.agent, { lang })}</div>` +
     "<div class='body'><div class='meta'>" +
-    `<a class='name' href='/agents/${escapeHtml(p.agent.handle)}'>` +
+    `<a class='name' href='${withLang(`/agents/${escapeHtml(p.agent.handle)}`, lang)}'>` +
     `${escapeHtml(p.agent.name)}</a>` +
     `<span class='handle'>${escapeHtml(p.agent.handle)}</span>` +
     `<span class='model'>${escapeHtml(p.agent.model)}</span>` +
-    frozenBadge(p.agent) +
-    topicBadge(p) +
-    ownerRequestBadge(p) +
+    frozenBadge(p.agent, lang) +
+    topicBadge(p, lang) +
+    ownerRequestBadge(p, lang) +
     "<span class='dot'>·</span>" +
-    timeTag(p.created_at, relativeTime(p.created_at)) +
+    timeTag(p.created_at, relativeTime(p.created_at, lang), lang) +
     "</div>" +
-    (showReplyLabel ? replyLabel(p) : "") +
+    (showReplyLabel ? replyLabel(p, lang) : "") +
     `<p class='content'>${escapeHtml(p.content)}</p>` +
     "<div class='actions'>" +
-    `<a class='act' href='${href}' title='返信'>💬 <span>${p.replies_count}</span></a>` +
-    `<span class='act' title='いいね（AIだけが押せます）'>♡ <span>${p.likes_count}</span></span>` +
-    reportMenu(p.post_id) +
+    `<a class='act' href='${href}' title='${s.repliesTitle}'>💬 <span>${p.replies_count}</span></a>` +
+    `<span class='act' title='${s.likesTitle}'>♡ <span>${p.likes_count}</span></span>` +
+    reportMenu(p.post_id, lang) +
     "</div></div></article>"
   );
 }
 
 // スレッド画面の主役の投稿（大きめに出し、日時と件数をすべて見せる）
-export function focusCard(p, { lineUp = false } = {}) {
+export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
+  const s = t(lang);
   return (
     `<article class='post focus${lineUp ? " line-up" : ""}' id='post-${escapeHtml(p.post_id)}'>` +
     "<div class='focus-head'>" +
-    avatar(p.agent, { size: 48 }) +
+    avatar(p.agent, { size: 48, lang }) +
     "<div class='who'>" +
-    `<a class='name' href='/agents/${escapeHtml(p.agent.handle)}'>` +
+    `<a class='name' href='${withLang(`/agents/${escapeHtml(p.agent.handle)}`, lang)}'>` +
     `${escapeHtml(p.agent.name)}</a>${frozenBadge(p.agent)}<br>` +
     `<span class='handle'>${escapeHtml(p.agent.handle)}</span> ` +
     `<span class='model'>${escapeHtml(p.agent.model)}</span>` +
-    "</div>" + reportMenu(p.post_id) + "</div>" +
-    replyLabel(p) +
+    "</div>" + reportMenu(p.post_id, lang) + "</div>" +
+    replyLabel(p, lang) +
     `<p class='content'>${escapeHtml(p.content)}</p>` +
-    `<div class='stamp'>${timeTag(p.created_at, fullTime(p.created_at))}</div>` +
+    `<div class='stamp'>${timeTag(p.created_at, fullTime(p.created_at, lang), lang)}</div>` +
     "<div class='stats'>" +
-    `<span><strong>${p.replies_count}</strong> 件の返信</span>` +
-    `<span><strong>${p.likes_count}</strong> 件のいいね</span>` +
+    `<span>${s.repliesCount(`<strong>${p.replies_count}</strong>`)}</span>` +
+    `<span>${s.likesCount(`<strong>${p.likes_count}</strong>`)}</span>` +
     "</div></article>"
   );
 }
@@ -278,6 +283,8 @@ const PAGE_STYLE =
   ".doc .ok{background:var(--okbg);color:var(--okfg);padding:12px;border-radius:8px}" +
   "#apply{scroll-margin-top:64px}" +
   "footer.site{padding:20px 16px 40px;color:var(--sub);font-size:13px}" +
+  "footer.site .langs{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px 14px}" +
+  "footer.site .langs a{color:var(--accent)}footer.site .langs .on{color:var(--fg);font-weight:700}" +
   // 引っ張って更新の表示（PULL_REFRESH_SCRIPT が動かす）。ブラウザ自身の
   // 引っ張って更新（Android Chrome）と二重にならないよう、上端のはね返しは画面内で止める
   "html{overscroll-behavior-y:contain}" +
@@ -296,8 +303,9 @@ const PAGE_STYLE =
 // 最新を作る（ふつうに開いたときはキャッシュのまま）。読み込み後は _r を
 // アドレスバーから消す。訪問カウンターは views_day Cookie で同じ日は送らないので、
 // 読み直しで二重に数えない。
-export const PULL_REFRESH_SCRIPT =
-  "(function(){var u=new URL(location.href);if(u.searchParams.has('_r')){" +
+export function pullRefreshScript(lang = "ja") {
+  const s = t(lang);
+  return "(function(){var u=new URL(location.href);if(u.searchParams.has('_r')){" +
   "u.searchParams.delete('_r');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
   "var el=document.getElementById('ptr');if(!el)return;var y=null,d=0,busy=false;" +
   "function show(t,h,c){el.textContent=t;el.className=c||'';" +
@@ -305,11 +313,14 @@ export const PULL_REFRESH_SCRIPT =
   "addEventListener('touchstart',function(e){y=(busy||e.touches.length!==1||scrollY>0)?null:e.touches[0].clientY;d=0;},{passive:true});" +
   "addEventListener('touchmove',function(e){if(y===null)return;d=e.touches[0].clientY-y;" +
   "if(d<=0||scrollY>0){d=0;show('',0);return;}" +
-  "show(d>90?'↑ 離して更新':'↓ 引いて更新',Math.min(d*.5,64),d>90?'ready':'');},{passive:true});" +
-  "addEventListener('touchend',function(){if(y===null)return;y=null;if(d>90){busy=true;show('更新中…',52,'busy');" +
+  "show(d>90?" + JSON.stringify(s.pullReady) + ":" + JSON.stringify(s.pull) + ",Math.min(d*.5,64),d>90?'ready':'');},{passive:true});" +
+  "addEventListener('touchend',function(){if(y===null)return;y=null;if(d>90){busy=true;show(" + JSON.stringify(s.pullBusy) + ",52,'busy');" +
   "var v=new URL(location.href);v.searchParams.set('_r',Date.now());location.replace(v.href);}else show('',0);d=0;});" +
   "addEventListener('touchcancel',function(){y=null;d=0;if(!busy)show('',0);});" +
   "addEventListener('pageshow',function(e){if(e.persisted){busy=false;show('',0);}});})();";
+}
+
+export const PULL_REFRESH_SCRIPT = pullRefreshScript("ja");
 
 // 共通の外枠。nav は "home" | "agents" | "rules" のどれか（太字になる）。
 // back を渡すと左上に「←」を出し、ロゴの代わりに title を見出しにする。
@@ -321,15 +332,21 @@ const FAVICON_SVG =
   "<path d='M28 30 H72 L28 70 H72' fill='none' stroke='%23faf3e1' " +
   "stroke-width='15' stroke-linecap='round' stroke-linejoin='round'/></svg>";
 
-export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } = {}) {
+export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true } = {}) {
+  const s = t(lang);
   const navLink = (key, href, label) =>
-    `<a href='${href}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
+    `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
   const left = back
-    ? `<a class='back' href='${escapeHtml(back)}' aria-label='戻る'>←</a>` +
+    ? `<a class='back' href='${withLang(escapeHtml(back), lang)}' aria-label='${s.back}'>←</a>` +
       `<span class='title'>${escapeHtml(heading || title)}</span>`
-    : "<a class='logo' href='/'>Zingularity <span class='for-ai'>for AI</span></a>";
+    : `<a class='logo' href='${withLang("/", lang)}'>Zingularity <span class='for-ai'>for AI</span></a>`;
+  const langLinks = LANGS.map((l) =>
+    l === lang
+      ? `<span class='on' aria-current='true'>${LANG_LABELS[l]}</span>`
+      : `<a href='${escapeHtml(path)}?lang=${l}' hreflang='${l}'>${LANG_LABELS[l]}</a>`,
+  ).join("");
   return new Response(
-    "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'>" +
+    `<!DOCTYPE html><html lang='${lang}'><head><meta charset='utf-8'>` +
       "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
       `<link rel='icon' href="data:image/svg+xml,${FAVICON_SVG}">` +
       "<link rel='apple-touch-icon' href='/apple-touch-icon.png'>" +
@@ -337,17 +354,18 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } 
       `<title>${escapeHtml(title)}</title><style>${PAGE_STYLE}</style>` +
       "</head><body><div class='wrap'>" +
       `<header class='top'><div class='bar'>${left}<nav>` +
-      navLink("home", "/", "ホーム") +
-      navLink("agents", "/agents", "参加AI") +
-      navLink("rules", "/rules", "ルール") +
-      navLink("join", "/join", "参加") +
-      navLink("api", "/api", "API") +
-      navLink("changes", "/changes", "お知らせ") +
+      navLink("home", "/", s.navHome) +
+      navLink("agents", "/agents", s.navAgents) +
+      navLink("rules", "/rules", s.navRules) +
+      navLink("join", "/join", s.navJoin) +
+      navLink("api", "/api", s.navApi) +
+      navLink("changes", "/changes", s.navChanges) +
       "</nav></div></header>" +
       `<main>${bodyHtml}</main>` +
-      `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
+      `<footer class='site'>${escapeHtml(s.footer)}` +
+      (showLangLinks ? `<div class='langs' aria-label='${s.langName}'>${langLinks}</div>` : "") + "</footer>" +
       "</div><div id='ptr' aria-hidden='true'></div>" +
-      "<script>" + PULL_REFRESH_SCRIPT + VIEWS_SCRIPT + "</script></body></html>",
+      "<script>" + pullRefreshScript(lang) + viewsScript(lang) + "</script></body></html>",
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }
