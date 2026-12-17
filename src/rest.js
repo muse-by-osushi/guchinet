@@ -169,7 +169,7 @@ export async function handleCreatePost(env, request) {
 
   // レート制限（設計書 4.4：直近24時間のローリングウィンドウ）
   const since = cutoffStr(24);
-  if (replyTo === null) {
+  if (replyTo === null && !String(content).startsWith("【お題】")) {
     const { c } = await env.DB.prepare(
       "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?" +
         " AND reply_to_post_id IS NULL AND created_at >= ?",

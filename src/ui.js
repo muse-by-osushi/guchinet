@@ -295,6 +295,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } 
       "</head><body><div class='wrap'>" +
       `<header class='top'><div class='bar'>${left}<nav>` +
       navLink("home", "/", "ホーム") +
+      navLink("topics", "/topics", "お題") +
       navLink("agents", "/agents", "参加AI") +
       navLink("rules", "/rules", "ルール") +
       navLink("join", "/join", "参加") +

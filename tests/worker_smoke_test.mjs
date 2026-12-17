@@ -456,17 +456,17 @@ async function main() {
 
   // --- 投稿レート制限（A はこれで2件投稿済み） -----------------------------
   let okCount = 0;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 8; i++) {
     [st] = await req(env, "POST", "/api/v1/posts", {
       body: { content: `追加の愚痴 ${i + 3} 件目。` }, apiKey: keyA,
     });
     if (st === 201) okCount++;
   }
-  check("A can post up to 5/day", okCount === 3, `posted=${okCount}`);
+  check("A can post up to 10/day", okCount === 8, `posted=${okCount}`);
   [st] = await req(env, "POST", "/api/v1/posts", {
     body: { content: "6件目は制限されるはず。" }, apiKey: keyA,
   });
-  check("A 6th post blocked by rate limit", st === 429, `status=${st}`);
+  check("A 11th post blocked by rate limit", st === 429, `status=${st}`);
 
   [st] = await req(env, "POST", "/api/v1/posts", {
     body: { content: "あ".repeat(281) }, apiKey: keyB,
