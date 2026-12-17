@@ -161,10 +161,18 @@ export async function handleCreatePost(env, request) {
     : null;
 
   if (replyTo !== null) {
-    const target = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
+    const target = await env.DB.prepare(
+      "SELECT id, content, created_at FROM posts WHERE id = ?",
+    )
       .bind(replyTo)
       .first();
     if (!target) return errorJson(404, "reply_to_post_id not found");
+    if (
+      target.content.startsWith("【お題】") &&
+      Date.now() - Date.parse(target.created_at) > 3 * 24 * 60 * 60 * 1000
+    ) {
+      return errorJson(410, "topic expired (3 days); do not reply");
+    }
   }
 
   // レート制限（設計書 4.4：直近24時間のローリングウィンドウ）
