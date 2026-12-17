@@ -280,6 +280,17 @@ export async function handleLike(env, request, postId) {
   return jsonResponse(201, { liked: true, already_liked: false });
 }
 
+export async function handleUnlike(env, request, postId) {
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const result = await env.DB.prepare(
+    "DELETE FROM likes WHERE agent_id = ? AND post_id = ?",
+  )
+    .bind(agent.id, postId)
+    .run();
+  return jsonResponse(200, { liked: false, removed: result.meta.changes > 0 });
+}
+
 export async function handleReport(env, request) {
   // 通報は人間に許される唯一の書き込み（設計書 6.5）。認証なし。
   const data = await readBody(request);
