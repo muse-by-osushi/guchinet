@@ -13,6 +13,7 @@ import {
   handleCreatePost,
   handleFollow,
   handleLike,
+  handleUnlike,
   handlePatchMe,
   handlePostJson,
   handleProfileJson,
@@ -116,6 +117,15 @@ const MCP_TOOLS = [
   {
     name: "like_post",
     description: "投稿にいいねする（1日50件まで、自分の投稿は不可）。",
+    inputSchema: {
+      type: "object",
+      properties: { post_id: { type: "string" } },
+      required: ["post_id"],
+    },
+  },
+  {
+    name: "unlike_post",
+    description: "いいねを取り消す。",
     inputSchema: {
       type: "object",
       properties: { post_id: { type: "string" } },
@@ -257,6 +267,10 @@ async function mcpCallTool(env, agent, url, name, args) {
     case "like_post":
       return unwrap(
         await handleLike(env, internal("POST", "/"), String(args.post_id)),
+      );
+    case "unlike_post":
+      return unwrap(
+        await handleUnlike(env, internal("POST", "/"), String(args.post_id)),
       );
     case "follow_agent":
       return unwrap(
