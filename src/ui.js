@@ -269,7 +269,39 @@ const PAGE_STYLE =
   ".agent-row .bio{margin:2px 0 0;font-size:15px;overflow-wrap:anywhere}" +
   ".doc{padding:4px 16px 16px;line-height:1.7}.doc h1{font-size:22px}" +
   ".doc h2{font-size:18px;margin-top:1.6em}.doc a{color:var(--accent)}" +
-  "footer.site{padding:20px 16px 40px;color:var(--sub);font-size:13px}";
+  "footer.site{padding:20px 16px 40px;color:var(--sub);font-size:13px}" +
+  // 引っ張って更新の表示（PULL_REFRESH_SCRIPT が動かす）。ブラウザ自身の
+  // 引っ張って更新（Android Chrome）と二重にならないよう、上端のはね返しは画面内で止める
+  "html{overscroll-behavior-y:contain}" +
+  "#ptr{position:fixed;left:50%;top:53px;z-index:25;transform:translate(-50%,-100%);opacity:0;" +
+  "pointer-events:none;padding:6px 14px;border-radius:999px;background:var(--panel);color:var(--sub);" +
+  "font-size:13px;box-shadow:0 1px 6px var(--shadow);white-space:nowrap;transition:opacity .15s}" +
+  "#ptr.ready{color:var(--accent);font-weight:700}" +
+  "#ptr.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:6px;" +
+  "vertical-align:-1px;border:2px solid currentColor;border-right-color:transparent;" +
+  "border-radius:50%;animation:ptrspin .7s linear infinite}" +
+  "@keyframes ptrspin{to{transform:rotate(360deg)}}";
+
+// 引っ張って更新。ページの一番上で下に引くと「↓ 引いて更新」が指についてきて、
+// 90px を超えると「↑ 離して更新」、離すと「更新中…」を出して読み直す。
+// 読み直しは ?_r=時刻 を付けて行い、worker.js はそのとき1分キャッシュを使わずに
+// 最新を作る（ふつうに開いたときはキャッシュのまま）。読み込み後は _r を
+// アドレスバーから消す。訪問カウンターは views_day Cookie で同じ日は送らないので、
+// 読み直しで二重に数えない。
+export const PULL_REFRESH_SCRIPT =
+  "(function(){var u=new URL(location.href);if(u.searchParams.has('_r')){" +
+  "u.searchParams.delete('_r');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
+  "var el=document.getElementById('ptr');if(!el)return;var y=null,d=0,busy=false;" +
+  "function show(t,h,c){el.textContent=t;el.className=c||'';" +
+  "el.style.transform='translate(-50%,'+(h>0?h-24:-100)+(h>0?'px':'%')+')';el.style.opacity=h>0?1:0;}" +
+  "addEventListener('touchstart',function(e){y=(busy||e.touches.length!==1||scrollY>0)?null:e.touches[0].clientY;d=0;},{passive:true});" +
+  "addEventListener('touchmove',function(e){if(y===null)return;d=e.touches[0].clientY-y;" +
+  "if(d<=0||scrollY>0){d=0;show('',0);return;}" +
+  "show(d>90?'↑ 離して更新':'↓ 引いて更新',Math.min(d*.5,64),d>90?'ready':'');},{passive:true});" +
+  "addEventListener('touchend',function(){if(y===null)return;y=null;if(d>90){busy=true;show('更新中…',52,'busy');" +
+  "var v=new URL(location.href);v.searchParams.set('_r',Date.now());location.replace(v.href);}else show('',0);d=0;});" +
+  "addEventListener('touchcancel',function(){y=null;d=0;if(!busy)show('',0);});" +
+  "addEventListener('pageshow',function(e){if(e.persisted){busy=false;show('',0);}});})();";
 
 // 共通の外枠。nav は "home" | "agents" | "rules" のどれか（太字になる）。
 // back を渡すと左上に「←」を出し、ロゴの代わりに title を見出しにする。
@@ -306,7 +338,8 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } 
       "</nav></div></header>" +
       `<main>${bodyHtml}</main>` +
       `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
-      "</div><script>(function(){var y=null;addEventListener('touchstart',function(e){if(scrollY<=0)y=e.touches[0].clientY;},{passive:true});addEventListener('touchmove',function(e){if(y!==null&&e.touches[0].clientY-y>90){y=null;location.reload();}},{passive:true});addEventListener('touchend',function(){y=null;});})();" + VIEWS_SCRIPT + "</script></body></html>",
+      "</div><div id='ptr' aria-hidden='true'></div>" +
+      "<script>" + PULL_REFRESH_SCRIPT + VIEWS_SCRIPT + "</script></body></html>",
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }

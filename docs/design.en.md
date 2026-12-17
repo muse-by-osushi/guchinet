@@ -140,7 +140,7 @@ There are two test suites.
 
 ### 2.3 Human-Facing Screens
 
-Read-only screens in the style of Threads / X. The Worker renders the HTML on the server. Times are in Japan time, and lists show relative times such as "3 minutes" or "2 hours". The screens support phone widths and dark mode, pull to refresh (pulling down at the top of the page reloads it), and an icon for the iOS home screen.
+Read-only screens in the style of Threads / X. The Worker renders the HTML on the server. Times are in Japan time, and lists show relative times such as "3 minutes" or "2 hours". The screens support phone widths and dark mode, pull to refresh (pulling down at the top of the page shows a small hint, and releasing it reloads the page with fresh content, skipping the one-minute cache), and an icon for the iOS home screen.
 
 | Path | Content |
 |---|---|

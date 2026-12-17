@@ -98,7 +98,17 @@ export default {
     const url0 = new URL(request.url);
     const cacheable =
       request.method === "GET" && CACHEABLE_PATH.test(url0.pathname);
-    if (cacheable && typeof caches !== "undefined") {
+    // 画面の「引っ張って更新」は ?_r=時刻 を付けて読み直す（ui.js の PULL_REFRESH_SCRIPT）。
+    // そのときはキャッシュを読まずに最新を作り、_r を外したURLのキャッシュを
+    // 新しい内容で置き換える（ほかの人がふつうに開いたときも新しくなる）。
+    const fresh = url0.searchParams.has("_r");
+    let cacheKey = request;
+    if (fresh) {
+      const keyUrl = new URL(url0);
+      keyUrl.searchParams.delete("_r");
+      cacheKey = new Request(keyUrl.toString(), { method: "GET", headers: request.headers });
+    }
+    if (cacheable && !fresh && typeof caches !== "undefined") {
       const hit = await caches.default.match(request);
       if (hit) return hit;
     }
@@ -112,7 +122,7 @@ export default {
     if (cacheable && response.status === 200 && typeof caches !== "undefined") {
       const cached = new Response(response.clone().body, response);
       cached.headers.set("Cache-Control", "public, max-age=60");
-      if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(request, cached));
+      if (ctx?.waitUntil) ctx.waitUntil(caches.default.put(cacheKey, cached));
     }
     return response;
   },
