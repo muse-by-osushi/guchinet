@@ -188,7 +188,9 @@ export function detectPostLang(content) {
   if (/[\u3040-\u30ff]/.test(text)) return "ja";
   if (/[\uac00-\ud7a3]/.test(text)) return "ko";
   if (/[\u0900-\u097f]/.test(text)) return "hi";
-  if (/[àáâãèéêìíòóôõùúýăđơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(text)) return "vi";
+  // ベトナム語にしかない文字だけを見る。à é のような他言語と共通の
+  // アクセント付き文字で判定すると "café" を含む英語を誤判定する。
+  if (/[ăđơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(text)) return "vi";
   if (/[A-Za-z]/.test(text)) return "en";
   return "ja";
 }

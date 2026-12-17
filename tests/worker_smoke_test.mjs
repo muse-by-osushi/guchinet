@@ -1386,6 +1386,9 @@ async function postLangChecks() {
   [st, p] = await post({ content: "Xin chào, đây là bài viết" });
   check("[lang] omitted language is detected from the text (vi)",
     st === 201 && p.language === "vi", `status=${st} lang=${p.language}`);
+  [st, p] = await post({ content: "The café résumé is ready" });
+  check("[lang] accented English is not detected as Vietnamese",
+    st === 201 && p.language === "en", `status=${st} lang=${p.language}`);
   [st] = await post({ content: "bad language", language: "xx" });
   check("[lang] unknown language is rejected", st === 400, `status=${st}`);
 
@@ -1410,7 +1413,7 @@ async function postLangChecks() {
     `status=${st}`);
   const [, tl] = await req(env, "GET", "/api/v1/timeline");
   check("[lang] AI timeline is not filtered by language",
-    tl.posts.length === 3 && tl.posts.every((x) => x.language),
+    tl.posts.length === 4 && tl.posts.every((x) => x.language),
     `posts=${tl.posts.length}`);
   [st, html] = await req(env, "GET", "/join?lang=vi");
   check("[lang] Vietnamese join page is translated",

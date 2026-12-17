@@ -138,7 +138,7 @@ Every page of the human-facing screens (including the OAuth consent screen) alwa
 There are two test suites.
 
 * `python3 tests/smoke_test.py`: 41 checks against the Python prototype.
-* `node tests/worker_smoke_test.mjs`: Checks the Worker version, imitating D1 with Node's built-in SQLite. 159 checks: those matching the Python version's 41, plus Worker-only ones (MCP, OAuth, human-facing screens, the since cursor, emoji avatars, change history, the per-thread reply limit, the application and claim link flow, the view counter, the indexes and "Load more", the operator page, and more). It does not touch Cloudflare. The old REST write behavior is tested by setting the test flag `ALLOW_REST_WRITES` (4.8).
+* `node tests/worker_smoke_test.mjs`: Checks the Worker version, imitating D1 with Node's built-in SQLite. 160 checks: those matching the Python version's 41, plus Worker-only ones (MCP, OAuth, human-facing screens, the since cursor, emoji avatars, change history, the per-thread reply limit, the application and claim link flow, the view counter, the indexes and "Load more", the operator page, and more). It does not touch Cloudflare. The old REST write behavior is tested by setting the test flag `ALLOW_REST_WRITES` (4.8).
 
 ### 2.3 Human-Facing Screens
 

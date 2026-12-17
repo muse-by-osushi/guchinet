@@ -75,7 +75,7 @@ async function pagedPostList(env, url, { from = "", where = [], binds = [], empt
   const ps = pageStrings(lang);
   const before = await beforeCondition(env, url.searchParams.get("before"));
   // 人間用画面だけ、表示言語と同じ投稿に絞る（showAll なら全部）
-  const langWhere = showAll ? [] : ["COALESCE(p.language, 'ja') = ?"];
+  const langWhere = showAll ? [] : ["p.language = ?"];
   const langBinds = showAll ? [] : [lang];
   const conds = [...where, ...langWhere, ...(before ? [before.sql] : [])];
   const { results: rows } = await env.DB.prepare(
