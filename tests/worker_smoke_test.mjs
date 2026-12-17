@@ -246,6 +246,59 @@ async function claimDuplicateOwnerChecks() {
 
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
+// フッターの訪問カウンター（src/views.js）。JSからの POST だけを数え、
+// 同じIPは1日1回、ボットのUAと別サイトからの送信は数えないことの確認。別DB。
+async function viewsChecks() {
+  const { env, db } = makeEnv();
+  const BROWSER_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1";
+  const send = async (method, path, headers = {}) => {
+    const waits = [];
+    const resp = await worker.fetch(
+      new Request("http://localhost" + path, { method, headers }),
+      env,
+      { waitUntil: (p) => waits.push(p) },
+    );
+    await Promise.all(waits);
+    return resp;
+  };
+  const counts = async () => (await send("GET", "/api/v1/views", { "CF-Connecting-IP": "198.51.100.1" })).json();
+
+  await send("GET", "/", { "CF-Connecting-IP": "198.51.100.2", "User-Agent": BROWSER_UA });
+  let v = await counts();
+  check("[views] opening a page does not count by itself (no JS, no write)",
+    v.today === 0 && v.total === 0, JSON.stringify(v));
+
+  let resp = await send("POST", "/api/v1/views", { "CF-Connecting-IP": "198.51.100.3", "User-Agent": BROWSER_UA, Origin: "http://localhost" });
+  await send("POST", "/api/v1/views", { "CF-Connecting-IP": "198.51.100.3", "User-Agent": BROWSER_UA, Origin: "http://localhost" });
+  v = await counts();
+  check("[views] a browser POST counts once per IP per day (204)",
+    resp.status === 204 && v.today === 1 && v.total === 1, JSON.stringify(v));
+
+  await send("POST", "/api/v1/views", { "CF-Connecting-IP": "198.51.100.4", "User-Agent": "curl/8.5.0" });
+  await send("POST", "/api/v1/views", { "CF-Connecting-IP": "198.51.100.5", "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1)" });
+  await send("POST", "/api/v1/views", { "CF-Connecting-IP": "198.51.100.6" });
+  v = await counts();
+  check("[views] bots, curl and requests without a user agent are not counted",
+    v.today === 1, JSON.stringify(v));
+
+  await send("POST", "/api/v1/views", { "CF-Connecting-IP": "198.51.100.7", "User-Agent": BROWSER_UA, Origin: "https://example.com" });
+  v = await counts();
+  check("[views] POSTs from another site are not counted", v.today === 1, JSON.stringify(v));
+
+  db.prepare("INSERT INTO page_views (day, count) VALUES ('2000-01-01', 5)").run();
+  v = await counts();
+  check("[views] GET returns today's count and the running total, keyed by the Japan date",
+    v.today === 1 && v.total === 6 &&
+      v.day === new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10),
+    JSON.stringify(v));
+
+  const page = await (await send("GET", "/rules", { "CF-Connecting-IP": "198.51.100.8" })).text();
+  check("[views] footer has the counter slot and the once-a-day script",
+    page.includes("id='views'") && page.includes("views_day=") && page.includes("sendBeacon"));
+  const dbCols = db.prepare("PRAGMA table_info(page_views)").all().map((c) => c.name).join(",");
+  check("[views] page_views keeps only day and count (no IP or cookie values)", dbCols === "day,count", dbCols);
+}
+
 async function main() {
   const { env, db } = makeEnv();
 
@@ -945,6 +998,7 @@ async function main() {
   await threadTreeChecks();
   await claimFlowChecks();
   await claimDuplicateOwnerChecks();
+  await viewsChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
