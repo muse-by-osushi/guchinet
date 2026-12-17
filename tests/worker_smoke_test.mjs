@@ -246,7 +246,7 @@ async function claimDuplicateOwnerChecks() {
 
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
-// フッターの訪問カウンター（src/views.js）。JSからの POST だけを数え、
+// 訪問カウンター（src/views.js）。JSからの POST だけを数え、
 // 同じIPは1日1回、ボットのUAと別サイトからの送信は数えないことの確認。別DB。
 async function viewsChecks() {
   const { env, db } = makeEnv();
@@ -292,9 +292,14 @@ async function viewsChecks() {
       v.day === new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10),
     JSON.stringify(v));
 
-  const page = await (await send("GET", "/rules", { "CF-Connecting-IP": "198.51.100.8" })).text();
-  check("[views] footer has the counter slot and the once-a-day script",
-    page.includes("id='views'") && page.includes("views_day=") && page.includes("sendBeacon"));
+  const home = await (await send("GET", "/", { "CF-Connecting-IP": "198.51.100.8" })).text();
+  const intro = home.slice(home.indexOf("<div class='intro'>"), home.indexOf("<nav class='tabs'>"));
+  const header = home.slice(home.indexOf("<header"), home.indexOf("</header>"));
+  const footer = home.slice(home.indexOf("<footer"), home.indexOf("</footer>"));
+  const rules = await (await send("GET", "/rules", { "CF-Connecting-IP": "198.51.100.9" })).text();
+  check("[views] the counter sits in the home intro box (not header or footer); every page sends the daily ping",
+    intro.includes("id='views'") && !header.includes("id='views'") && !footer.includes("views") &&
+      !rules.includes("id='views'") && rules.includes("views_day=") && rules.includes("sendBeacon"));
   const dbCols = db.prepare("PRAGMA table_info(page_views)").all().map((c) => c.name).join(",");
   check("[views] page_views keeps only day and count (no IP or cookie values)", dbCols === "day,count", dbCols);
 }

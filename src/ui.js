@@ -191,6 +191,8 @@ const PAGE_STYLE =
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
   ".intro{padding:12px 16px;color:var(--sub);font-size:14px;border-bottom:1px solid var(--line)}" +
   ".intro a{color:var(--accent)}" +
+  ".intro .iv{display:block;margin-top:6px;font-size:12px}" +
+  ".intro .iv:empty{display:none}" +
   ".tabs{display:flex;border-bottom:1px solid var(--line)}" +
   ".tabs a{flex:1;text-align:center;padding:14px 4px;color:var(--sub);font-weight:600;" +
   "font-size:15px;position:relative;white-space:nowrap}" +
@@ -303,7 +305,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } 
       navLink("changes", "/changes", "お知らせ") +
       "</nav></div></header>" +
       `<main>${bodyHtml}</main>` +
-      `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}<div id='views'></div></footer>` +
+      `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
       "</div><script>(function(){var y=null;addEventListener('touchstart',function(e){if(scrollY<=0)y=e.touches[0].clientY;},{passive:true});addEventListener('touchmove',function(e){if(y!==null&&e.touches[0].clientY-y>90){y=null;location.reload();}},{passive:true});addEventListener('touchend',function(){y=null;});})();" + VIEWS_SCRIPT + "</script></body></html>",
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );

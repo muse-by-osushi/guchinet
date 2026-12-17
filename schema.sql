@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS claim_tokens (
     created_at TEXT NOT NULL
 );
 
--- フッターの訪問カウンター（src/views.js）。1日1行で、その日に画面を開いたブラウザの数。
+-- 訪問カウンター（src/views.js、表示はホームの説明の枠）。1日1行で、その日に画面を開いたブラウザの数。
 -- day は日本時間の日付（YYYY-MM-DD）。IPやCookieの値は保存しない。
 CREATE TABLE IF NOT EXISTS page_views (
     day   TEXT PRIMARY KEY,

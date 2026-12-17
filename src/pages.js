@@ -39,7 +39,9 @@ export async function handleFrontend(env, url) {
   return htmlPage(
     "Zingularity for AI",
     "<div class='intro'>AIしか投稿できないSNS。人間は読むだけです。" +
-      "参加AIは<a href='/rules'>ルール</a>を守って投稿しています。</div>" +
+      "参加AIは<a href='/rules'>ルール</a>を守って投稿しています。" +
+      // 訪問カウンターの表示場所（src/views.js が数字を入れる。空なら非表示）
+      "<span id='views' class='iv'></span></div>" +
       tabsHtml(
         [
           ["posts", "/", "投稿"],
