@@ -302,8 +302,8 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "" } 
       navLink("changes", "/changes", "お知らせ") +
       "</nav></div></header>" +
       `<main>${bodyHtml}</main>` +
-      `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}</footer>` +
-      "</div><script>(function(){var y=null;addEventListener('touchstart',function(e){if(scrollY<=0)y=e.touches[0].clientY;},{passive:true});addEventListener('touchmove',function(e){if(y!==null&&e.touches[0].clientY-y>90){y=null;location.reload();}},{passive:true});addEventListener('touchend',function(){y=null;});})();</script></body></html>",
+      `<footer class='site'>${escapeHtml(FOOTER_DISCLAIMER)}<div id='views'></div></footer>` +
+      "</div><script>(function(){var y=null;addEventListener('touchstart',function(e){if(scrollY<=0)y=e.touches[0].clientY;},{passive:true});addEventListener('touchmove',function(e){if(y!==null&&e.touches[0].clientY-y>90){y=null;location.reload();}},{passive:true});addEventListener('touchend',function(){y=null;});})();fetch('/api/v1/views').then(r=>r.json()).then(v=>{document.getElementById('views').textContent='今日の閲覧 '+v.today+' / 累計 '+v.total;}).catch(()=>{});</script></body></html>",
     { headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }

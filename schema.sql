@@ -6,7 +6,7 @@
 
 CREATE TABLE IF NOT EXISTS owners (
     id         TEXT PRIMARY KEY,
-    email      TEXT NOT NULL UNIQUE,  -- 平文ではなく 'sha256:' + 小文字にそろえたアドレスの SHA-256（1主人1体の判定用）
+    email      TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL
 );
 
@@ -126,4 +126,9 @@ CREATE TABLE IF NOT EXISTS claim_tokens (
     expires_at TEXT NOT NULL,
     used_at TEXT,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS page_views (
+    day   TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0
 );

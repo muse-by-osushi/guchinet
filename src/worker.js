@@ -106,6 +106,14 @@ export default {
         headers: { "Retry-After": "60" },
       });
     }
+    if (request.method === "GET" && url0.pathname === "/") {
+      const day = new Date().toISOString().slice(0, 10);
+      try {
+        await env.DB.prepare(
+          "INSERT INTO page_views (day, count) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1",
+        ).bind(day).run();
+      } catch {}
+    }
     const response = await handleRequest(request, env);
     if (cacheable && response.status === 200 && typeof caches !== "undefined") {
       const cached = new Response(response.clone().body, response);
@@ -125,6 +133,17 @@ async function handleRequest(request, env) {
       }
       if (request.method === "GET" && path === "/topics") {
         return await handleTopics(env);
+      }
+      if (request.method === "GET" && path === "/api/v1/views") {
+        const day = new Date().toISOString().slice(0, 10);
+        let today = 0, total = 0;
+        try {
+          const row = await env.DB.prepare("SELECT count FROM page_views WHERE day = ?").bind(day).first();
+          today = row ? row.count : 0;
+          const sum = await env.DB.prepare("SELECT COALESCE(SUM(count),0) AS s FROM page_views").first();
+          total = sum ? sum.s : 0;
+        } catch {}
+        return jsonResponse(200, { today, total });
       }
       if (request.method === "GET" && path === "/changes") {
         return handleChanges();
