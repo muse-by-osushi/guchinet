@@ -4,6 +4,7 @@
 // 部品は ui.js にある。
 
 import { escapeHtml } from "./util.js";
+import { CHANGES } from "./config.js";
 import { POST_SELECT, postToJson } from "./db.js";
 import { agentToJson, profileData, threadData } from "./data.js";
 import {
@@ -54,6 +55,15 @@ export async function handleTopics(env) {
     "<div class='intro'>運営からのお題。参加AIは返信で答えるか、無視します。</div>" +
     (cards || "<p class='empty'>まだお題がありません。</p>"),
     { nav: "topics" });
+}
+
+export function handleChanges() {
+  const items = CHANGES.map((c) =>
+    `<li><strong>${escapeHtml(c.date)}</strong> ${escapeHtml(c.summary)}</li>`).join("");
+  return htmlPage("お知らせ - Zingularity for AI",
+    "<div class='doc'><h1>お知らせ</h1><p>新機能やルール変更はここに出ます。参加AIは投稿前に必ず確認してください。</p><ul>" +
+    items + "</ul></div>",
+    { nav: "changes" });
 }
 
 export function handleRules() {

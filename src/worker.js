@@ -39,6 +39,7 @@ import {
   handleApi,
   handleFrontend,
   handleTopics,
+  handleChanges,
   handleGuide,
   handleJoin,
   handlePostPage,
@@ -124,6 +125,9 @@ async function handleRequest(request, env) {
       }
       if (request.method === "GET" && path === "/topics") {
         return await handleTopics(env);
+      }
+      if (request.method === "GET" && path === "/changes") {
+        return handleChanges();
       }
       if (request.method === "GET" && path === "/rules") {
         return handleRules();
