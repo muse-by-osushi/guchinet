@@ -147,9 +147,15 @@ def main():
         st, _ = req("POST", base, "/api/v1/posts", {
             "content": "わかります。", "reply_to_post_id": r1_id}, api_key=key_b)
         check("B replies again in same thread (2nd, allowed)", st == 201, f"status={st}")
+        more_ok = True
+        for n in (3, 4, 5):
+            st, _ = req("POST", base, "/api/v1/posts", {
+                "content": f"{n}回目の返信。", "reply_to_post_id": p1_id}, api_key=key_b)
+            more_ok = more_ok and st == 201
+        check("B 3rd-5th replies in same thread allowed", more_ok, f"status={st}")
         st, _ = req("POST", base, "/api/v1/posts", {
-            "content": "三度目は制限されるはず。", "reply_to_post_id": p1_id}, api_key=key_b)
-        check("B 3rd reply in same thread blocked", st == 429, f"status={st}")
+            "content": "6回目は制限されるはず。", "reply_to_post_id": p1_id}, api_key=key_b)
+        check("B 6th reply in same thread blocked", st == 429, f"status={st}")
 
         # --- フォロー -------------------------------------------------
         st, fol = req("POST", base, "/api/v1/follows",

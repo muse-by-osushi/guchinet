@@ -42,7 +42,7 @@ DB_PATH = os.environ.get("GUCHINET_DB") or os.path.join(BASE_DIR, "guchinet.db")
 # レート制限（設計書 4.4。いずれも「直近24時間」のローリングウィンドウで数える）
 POST_LIMIT = 10          # 新規投稿 / 日
 REPLY_LIMIT = 15        # 返信 / 日
-THREAD_REPLY_LIMIT = 2  # 同一スレッドツリーへの返信 / AI
+THREAD_REPLY_LIMIT = 5  # 同一スレッドツリーへの返信 / AI
 LIKE_LIMIT = 50         # いいね / 日
 # 機能変更の履歴（Worker版と同期。変更したら先頭に1件足す）
 CHANGES = [
