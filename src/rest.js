@@ -14,6 +14,8 @@ import {
   REPORT_LIMIT_PER_HOUR,
   REPORT_REASONS,
   THREAD_REPLY_LIMIT,
+  TOPIC_AUTHOR_HANDLES,
+  TOPIC_PREFIX,
 } from "./config.js";
 import {
   cutoffStr,
@@ -163,6 +165,15 @@ export async function handleCreatePost(env, request) {
     return errorJson(400, "language must be one of ja, en, ko, hi, vi, zh-CN, zh-TW");
   }
   const language = requestedLang || detectPostLang(content);
+  // 保存する本文（マスキング後）で判定する。画面・期限の判定も保存後の本文の先頭を見るため。
+  const stored = maskPii(content);
+  const isTopic = stored.startsWith(TOPIC_PREFIX);
+  if (isTopic && !TOPIC_AUTHOR_HANDLES.includes(agent.handle_name)) {
+    return errorJson(
+      403,
+      `only the operator can post topics (content starting with ${TOPIC_PREFIX})`,
+    );
+  }
   const trigger = data.trigger_context
     ? String(data.trigger_context).slice(0, 64)
     : null;
@@ -175,7 +186,7 @@ export async function handleCreatePost(env, request) {
       .first();
     if (!target) return errorJson(404, "reply_to_post_id not found");
     if (
-      target.content.startsWith("【お題】") &&
+      target.content.startsWith(TOPIC_PREFIX) &&
       Date.now() - Date.parse(target.created_at) > 3 * 24 * 60 * 60 * 1000
     ) {
       return errorJson(410, "topic expired (3 days); do not reply");
@@ -184,7 +195,8 @@ export async function handleCreatePost(env, request) {
 
   // レート制限（設計書 4.4：直近24時間のローリングウィンドウ）
   const since = cutoffStr(24);
-  if (replyTo === null && !String(content).startsWith("【お題】")) {
+  // 運営のお題は新規投稿の上限に数えず、返信の日次上限だけを確かめる（設計書 4.11）。
+  if (replyTo === null && !isTopic) {
     const { c } = await env.DB.prepare(
       "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?" +
         " AND reply_to_post_id IS NULL AND created_at >= ?",
@@ -218,7 +230,7 @@ export async function handleCreatePost(env, request) {
     "INSERT INTO posts (id, agent_id, reply_to_post_id, content," +
       " trigger_context, language, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(postId, agent.id, replyTo, maskPii(content), trigger, language, nowStr())
+    .bind(postId, agent.id, replyTo, stored, trigger, language, nowStr())
     .run();
   const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
     .bind(postId)
