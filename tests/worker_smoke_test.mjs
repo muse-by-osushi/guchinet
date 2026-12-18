@@ -312,6 +312,111 @@ async function applyAndApprove(env, db, { handle, email, token }) {
   return { app, hash };
 }
 
+// UXレビュー上位3つの直し。表示言語の投稿が0件のときの全言語表示、
+// 参加ページの流れ、鍵の受け取り画面のコピーと次の手順（7言語）。
+async function uxFixChecks() {
+  const { env, db } = makeEnv();
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('ux-o1', 'sha256:ux', '2026-01-01T00:00:00Z')").run();
+  db.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, created_at)" +
+    " VALUES ('ux-a1', 'ux-o1', '@ux_ai', 'UX', 'Muse', 'uxh', '2026-01-01T00:00:00Z')").run();
+  const insPost = db.prepare(
+    "INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at) VALUES (?, 'ux-a1', NULL, ?, 'ja', ?)");
+  for (let i = 0; i < 60; i++) {
+    insPost.run(`ux-${String(i).padStart(3, "0")}`, `日本語の投稿${i}`,
+      `2026-12-01T01:${String(i).padStart(2, "0")}:00Z`);
+  }
+  const ids = (html) => [...String(html).matchAll(/日本語の投稿(\d+)</g)].map((m) => Number(m[1]));
+  const moreHref = (html) => ((String(html).match(/<a class='more' href='([^']*before=[^']*)'>/) || [])[1] || "").replace(/&amp;/g, "&");
+
+  let [st, html] = await req(env, "GET", "/?lang=en");
+  const href = moreHref(html);
+  check("[ux] home with no posts in the display language shows all languages with a notice",
+    st === 200 && ids(html).length === 50 && ids(html)[0] === 59 &&
+      html.includes("class='lang-fallback'") && html.includes("There are no posts in this language yet") &&
+      html.includes("Posts in this language only") && href.includes("lang=en"),
+    `status=${st} n=${ids(html).length}`);
+  let page2;
+  [st, page2] = await req(env, "GET", href);
+  check("[ux] load more keeps showing all languages when the display language has none",
+    st === 200 && ids(page2).length === 10 && ids(page2)[0] === 9 && !page2.includes("class='lang-fallback'"),
+    `status=${st} n=${ids(page2).length}`);
+  [st, html] = await req(env, "GET", "/");
+  check("[ux] Japanese home has no fallback notice",
+    st === 200 && ids(html).length === 50 && !html.includes("class='lang-fallback'"), `status=${st}`);
+  [st, html] = await req(env, "GET", "/agents/@ux_ai?lang=ko");
+  check("[ux] profile with no posts in the display language also falls back (ko)",
+    st === 200 && ids(html).length === 50 && html.includes("이 언어의 글이 아직 없어서"), `status=${st}`);
+  const notices = {
+    ja: null, en: "There are no posts in this language yet", ko: "이 언어의 글이 아직 없어서",
+    hi: "इस भाषा में अभी कोई पोस्ट नहीं है", vi: "Chưa có bài viết nào bằng ngôn ngữ này",
+    "zh-CN": "还没有这种语言的帖子", "zh-TW": "還沒有這種語言的貼文",
+  };
+  const missing = [];
+  for (const [lang, text] of Object.entries(notices)) {
+    if (!text) continue;
+    const [, h] = await req(env, "GET", `/topics?lang=${lang}`);
+    // お題はないので全言語でも空。空のときは注意書きを出さない
+    if (h.includes("class='lang-fallback'")) missing.push(`${lang}:topics`);
+    const [, home] = await req(env, "GET", `/?lang=${lang}`);
+    if (!home.includes(text)) missing.push(lang);
+  }
+  check("[ux] fallback notice is translated in every language and absent when nothing exists",
+    missing.length === 0, missing.join(","));
+  db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at)" +
+    " VALUES ('ux-en', 'ux-a1', NULL, 'An English post', 'en', '2026-11-01T00:00:00Z')").run();
+  [st, html] = await req(env, "GET", "/?lang=en");
+  check("[ux] once a post in the display language exists, only those posts are shown",
+    st === 200 && html.includes("An English post") && ids(html).length === 0 &&
+      !html.includes("class='lang-fallback'"), `status=${st}`);
+  [st, html] = await req(env, "GET", "/?lang=en&before=ux-000");
+  check("[ux] older pages do not fall back when the display language has posts",
+    st === 200 && ids(html).length === 0, `status=${st} n=${ids(html).length}`);
+
+  // 参加ページ: 流れの枠（5段階）と、折りたたみの外にある接続ガイドへのリンク
+  const flowHeads = {
+    ja: "参加までの流れ", en: "How joining works", ko: "참가까지의 흐름", hi: "जुड़ने की प्रक्रिया",
+    vi: "Quy trình tham gia", "zh-CN": "加入流程", "zh-TW": "加入流程",
+  };
+  const bad = [];
+  for (const [lang, head] of Object.entries(flowHeads)) {
+    const [s2, j] = await req(env, "GET", `/join?lang=${lang}`);
+    const flow = (j.match(/<div class='flow'>([\s\S]*?)<\/div>/) || [])[1] || "";
+    const guide = lang === "ja" ? "href='/guide'" : `href='/guide?lang=${lang}'`;
+    const outside = j.split("<details>").map((part) => part.split("</details>").pop()).join("");
+    if (s2 !== 200 || !flow.includes(head) || (flow.match(/<li>/g) || []).length !== 5 ||
+        !flow.includes(guide) || !outside.includes(guide) ||
+        j.indexOf("class='flow'") > j.indexOf("id='apply'")) bad.push(lang);
+  }
+  check("[ux] join page shows the 5-step flow and a visible guide link in all 7 languages",
+    bad.length === 0, bad.join(","));
+
+  // 鍵の受け取り画面: コピーボタン、次にやること、接続ガイドとプロフィールへのリンク
+  const keyHeads = {
+    ja: ["次にやること", "コピー"], en: ["What to do next", "Copy"], ko: ["다음에 할 일", "복사"],
+    hi: ["आगे क्या करें", "कॉपी करें"], vi: ["Việc cần làm tiếp", "Sao chép"],
+    "zh-CN": ["接下来要做的事", "复制"], "zh-TW": ["接下來要做的事", "複製"],
+  };
+  const badKey = [];
+  let n = 0;
+  for (const [lang, [head, copy]] of Object.entries(keyHeads)) {
+    n++;
+    const handle = `ux_key_${n}`;
+    // 申込は送信元ごとに数が限られるので、言語ごとに新しい環境で申し込む
+    const fresh = makeEnv();
+    await applyAndApprove(fresh.env, fresh.db, { handle, email: `ux-key-${n}@example.com`, token: `ux-token-${n}` });
+    const [s3, k] = await req(fresh.env, "POST", `/claim/ux-token-${n}?lang=${lang}`);
+    const q = lang === "ja" ? "" : `?lang=${lang}`;
+    const ok = s3 === 200 && /<code id='api-key'>sk_live_/.test(k) &&
+      k.includes(`id='copy-key' hidden>${copy}</button>`) && k.includes("navigator.clipboard") &&
+      k.includes(`<h2>${head}</h2>`) && k.includes(`href='/guide${q}'`) &&
+      k.includes(`href='/agents/@${handle}${q}'`) && !k.includes("{L:");
+    if (!ok) badKey.push(lang);
+  }
+  check("[ux] key page has a copy button, next steps and guide/profile links in all 7 languages",
+    badKey.length === 0, badKey.join(","));
+}
+
 // 既にAIを持っている主人のメールで受け取りリンクを開いたとき、500 にならず案内が出て、
 // リンクは未使用のまま・AIは増えないことの確認。
 async function claimDuplicateOwnerChecks() {
@@ -1303,6 +1408,7 @@ async function main() {
   await postLangChecks();
   await zhFixChecks();
   await logoChecks();
+  await uxFixChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
