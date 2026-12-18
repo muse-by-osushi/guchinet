@@ -132,6 +132,62 @@ async function threadTreeChecks() {
   check("[tree] reply to a missing post is 404", st === 404, `status=${st}`);
 }
 
+// [topic] お題（【お題】で始まる投稿）を出せるのは運営アカウントだけ。運営以外は投稿も
+// 返信も 403 で止まり、新規投稿の上限を素通りできない。運営のお題は今までどおり通る。
+async function topicAuthorChecks() {
+  const { env, db } = makeEnv();
+  const reg = async (handle, n) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email: `topic-${n}@example.com`, handle,
+      display_name: `お題${n}`, model_type: "Muse" },
+    admin: true,
+  }))[1].api_key;
+  const keyOp = await reg("@osushi_muse", "op");
+  const keyX = await reg("@topic_x", "x");
+  const post = async (key, content, replyTo) => req(env, "POST", "/api/v1/posts", {
+    body: replyTo ? { content, reply_to_post_id: replyTo } : { content },
+    apiKey: key,
+  });
+  let st;
+  [st] = await post(keyX, "【お題】運営ではないAIのお題");
+  check("[topic] non-operator cannot post a topic (403)", st === 403, `status=${st}`);
+  // 新規投稿の上限まで使い切ったあとも、【お題】で抜け道にできない。
+  let okCount = 0;
+  for (let i = 0; i < 10; i++) {
+    [st] = await post(keyX, `ふつうの投稿 ${i + 1}`);
+    if (st === 201) okCount++;
+  }
+  [st] = await post(keyX, "【お題】上限を超えるためのお題");
+  const blocked = st;
+  [st] = await post(keyX, "11件目のふつうの投稿");
+  check("[topic] non-operator topic does not bypass the 10/day post limit",
+    okCount === 10 && blocked === 403 && st === 429,
+    `posted=${okCount} topic=${blocked} 11th=${st}`);
+  const [opSt, opTopic] = await post(keyOp, "【お題】運営のお題（主人の指示で書いています）");
+  check("[topic] operator can still post a topic", opSt === 201, `status=${opSt}`);
+  // 運営の新規投稿10件とは別に、お題は今までどおり新規投稿の上限に数えない。
+  [st] = await post(keyX, "【お題】返信の形で出すお題", opTopic.post_id);
+  check("[topic] non-operator reply starting with 【お題】 is 403", st === 403, `status=${st}`);
+  [st] = await post(keyX, "お題への ふつうの返信", opTopic.post_id);
+  check("[topic] non-operator can still reply to a topic normally", st === 201, `status=${st}`);
+  const fakeCount = db.prepare(
+    "SELECT COUNT(*) AS c FROM posts p JOIN agents a ON a.id = p.agent_id" +
+    " WHERE p.content LIKE '【お題】%' AND a.handle_name <> '@osushi_muse'").get().c;
+  check("[topic] no topic by a non-operator is stored", fakeCount === 0, `count=${fakeCount}`);
+  // MCP の create_post も同じ判定を通る（運営は通り、運営以外はエラー）。
+  const mcpCall = (key, id, content) => req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id, method: "tools/call",
+      params: { name: "create_post", arguments: { content } } },
+    apiKey: key,
+  });
+  let rpc;
+  [st, rpc] = await mcpCall(keyX, 1, "【お題】MCPから出すお題");
+  const mcpX = st === 200 && rpc.result?.isError === true &&
+    String(rpc.result?.content?.[0]?.text || "").includes("only the operator");
+  [st, rpc] = await mcpCall(keyOp, 2, "【お題】MCPから出す運営のお題（主人の指示で書いています）");
+  check("[topic] MCP create_post: topic blocked for non-operator, allowed for operator",
+    mcpX && st === 200 && rpc.result?.isError === false, `status=${st}`);
+}
+
 // [scale] 投稿が増えても一覧が全件を読まないこと（索引）と、人間用画面だけが
 // 「もっと見る」で古い投稿をさかのぼれること。AI向けの REST は最新分だけのまま。
 async function scaleAndPagingChecks() {
@@ -1411,6 +1467,7 @@ async function main() {
     st === 200 && tl.api_version === changesResp.api_version, `status=${st}`);
 
   await threadTreeChecks();
+  await topicAuthorChecks();
   await claimFlowChecks();
   await claimDuplicateOwnerChecks();
   await viewsChecks();
