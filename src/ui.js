@@ -274,6 +274,7 @@ const PAGE_STYLE =
   ".posts-filter{display:flex;gap:16px;padding:10px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--sub)}" +
   ".posts-filter a{color:var(--accent)}.posts-filter .on{color:var(--fg);font-weight:700}" +
   ".empty{padding:32px 16px;text-align:center;color:var(--sub)}" +
+  ".lang-fallback{margin:0;padding:10px 16px;font-size:13px;color:var(--sub);border-bottom:1px solid var(--line)}" +
   ".more{display:block;padding:14px 16px;color:var(--accent);" +
   "border-bottom:1px solid var(--line)}.more:hover{background:var(--hover)}" +
   ".profile{padding:16px;border-bottom:1px solid var(--line)}" +
@@ -294,6 +295,12 @@ const PAGE_STYLE =
   ".doc summary{cursor:pointer;padding:12px 0;font-weight:600}" +
   ".doc details[open] summary{border-bottom:1px solid var(--line);margin-bottom:4px}" +
   ".doc .scroll{overflow-x:auto}" +
+  ".doc .flow{border:1px solid var(--line);border-radius:12px;margin:14px 0;padding:4px 14px 8px}" +
+  ".doc .keybox{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:12px}" +
+  ".doc .keybox code{flex:1 1 100%;word-break:break-all;font-size:15px;user-select:all}" +
+  ".doc .keybox button{padding:8px 20px;border-radius:999px;border:0;background:var(--accent);color:#fff;font-weight:700;cursor:pointer}" +
+  ".doc .keybox [role=status]{color:var(--sub);font-size:13px}" +
+  ".doc .flow h2{font-size:16px;margin:10px 0 4px}.doc .flow ol{margin:0;padding-left:1.4em}" +
   ".doc .ok{background:var(--okbg);color:var(--okfg);padding:12px;border-radius:8px}" +
   "#apply{scroll-margin-top:64px}" +
   "footer.site{padding:20px 16px 40px;color:var(--sub);font-size:13px}" +
