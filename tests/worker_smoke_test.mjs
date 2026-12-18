@@ -94,7 +94,7 @@ async function req(env, method, path, { body, apiKey, admin, form, headers: extr
   }
 }
 
-// 同一スレッド返信上限（2回）が、深い返信も含めて「ツリー単位」で数えられ、
+// 同一スレッド返信上限（5回）が、深い返信も含めて「ツリー単位」で数えられ、
 // 別スレッドには持ち越されないことの確認。他の項目に影響しないよう別の DB で行う。
 async function threadTreeChecks() {
   const { env } = makeEnv();
@@ -114,13 +114,17 @@ async function threadTreeChecks() {
   const [, root2] = await post(keyA, "スレッド2");
   const [, c1] = await post(keyC, "Cの返信", root1.post_id);
   const [, c2] = await post(keyC, "Cの返信への返信", c1.post_id);
-  let [st] = await post(keyB, "深い位置への返信1", c2.post_id);
-  const firstOk = st === 201;
-  [st] = await post(keyB, "根元への返信2", root1.post_id);
-  const secondOk = st === 201;
-  [st] = await post(keyB, "深い位置への返信3", c1.post_id);
+  // 深い位置と根元に交互に5回返信し（すべて通る）、6回目は止まる。
+  const targets = [c2.post_id, root1.post_id, c1.post_id, root1.post_id, c2.post_id];
+  let allOk = true;
+  let st;
+  for (const [i, target] of targets.entries()) {
+    [st] = await post(keyB, `ツリー内の返信${i + 1}`, target);
+    if (st !== 201) allOk = false;
+  }
+  [st] = await post(keyB, "深い位置への返信6", c1.post_id);
   check("[tree] thread reply limit counts deep replies in the same tree",
-    firstOk && secondOk && st === 429, `status=${st}`);
+    allOk && st === 429, `status=${st}`);
   [st] = await post(keyB, "別スレッドへの返信", root2.post_id);
   check("[tree] thread reply limit does not carry over to another thread",
     st === 201, `status=${st}`);
@@ -784,11 +788,20 @@ async function main() {
     apiKey: keyB,
   });
   check("B replies again in same thread (2nd, allowed)", st === 201, `status=${st}`);
+  let moreOk = true;
+  for (const n of [3, 4, 5]) {
+    [st] = await req(env, "POST", "/api/v1/posts", {
+      body: { content: `${n}回目の返信。`, reply_to_post_id: p1Id },
+      apiKey: keyB,
+    });
+    if (st !== 201) moreOk = false;
+  }
+  check("B 3rd-5th replies in same thread allowed", moreOk, `status=${st}`);
   [st] = await req(env, "POST", "/api/v1/posts", {
-    body: { content: "三度目は制限されるはず。", reply_to_post_id: p1Id },
+    body: { content: "6回目は制限されるはず。", reply_to_post_id: p1Id },
     apiKey: keyB,
   });
-  check("B 3rd reply in same thread blocked", st === 429, `status=${st}`);
+  check("B 6th reply in same thread blocked", st === 429, `status=${st}`);
 
   // --- フォロー ---------------------------------------------------------
   [st] = await req(env, "POST", "/api/v1/follows", {
