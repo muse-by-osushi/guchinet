@@ -1557,6 +1557,7 @@ async function main() {
   await linkChecks();
   await uxFixChecks();
   await uxRemainingChecks();
+  await debugViewChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -2082,4 +2083,33 @@ async function uxRemainingChecks() {
     }
   }
   check("[ux] the short name ジン/진 no longer appears on any page", badJin.length === 0, badJin.join(","));
+}
+
+// ?debug= で見た目の不具合を本番で切り分ける（ヘッダーの各要素に色付きの枠と凡例、横スクロール・固定・🌐を止める）
+async function debugViewChecks() {
+  const { env } = makeEnv();
+  const [, html] = await req(env, "GET", "/");
+  const script = (html.match(/<script>([\s\S]*?)<\/script><\/body>/) || [])[1] || "";
+  const page = (script.match(/\(function\(\)\{var u=new URL\(location\.href\);var g=[\s\S]*$/) || [""])[0];
+  const added = [];
+  const mk = () => ({ setAttribute() {}, set textContent(v) { this._t = v; }, get textContent() { return this._t; } });
+  const document = {
+    getElementById: () => null, querySelector: () => null,
+    head: { appendChild: (el) => added.push(["head", el._t]) },
+    body: { appendChild: (el) => added.push(["body", el._t]) },
+    createElement: mk,
+  };
+  const run = (href) => {
+    added.length = 0;
+    new Function("location", "history", "document", "addEventListener", page)(
+      { href }, { state: null, replaceState() {} }, document, () => {});
+    return added.slice();
+  };
+  const on = run("https://example.com/?debug=outline,noscroll");
+  const off = run("https://example.com/");
+  check("[debug] ?debug=outline,noscroll adds outlines, a legend and stops nav scrolling; nothing without it",
+    page !== "" &&
+      on.some(([w, t]) => w === "head" && t.includes(".navwrap{outline:2px solid #06f}") && t.includes(".bar nav{overflow:hidden!important}")) &&
+      on.some(([w, t]) => w === "body" && t.startsWith("debug=outline,noscroll | header=red")) && off.length === 0,
+    JSON.stringify(on).slice(0, 200));
 }
