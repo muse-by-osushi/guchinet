@@ -143,7 +143,7 @@ function postsFilterHtml(url, lang, showAll) {
 
 export async function handleFrontend(env, url, lang = "ja", showAll = false) {
   const ps = pageStrings(lang);
-  // 既定はThreads/Xと同じく親投稿だけ。?tab=all で返信も混ぜた新着順にする。
+  // 既定は親投稿だけ（返信はスレッド画面で読む）。?tab=all で返信も混ぜた新着順にする。
   const tabParam = url.searchParams.get("tab");
   const tab = tabParam === "all" || tabParam === "topics" ? tabParam : "posts";
   const where =
