@@ -209,10 +209,7 @@ const PAGE_STYLE =
   "justify-content:center;border-radius:50%;margin-left:-8px}" +
   ".back:hover{background:var(--hover)}" +
   // ナビは .navwrap の中で横スクロールする（.navwrap は右端のぼかしを重ねるための外枠）
-  // .navwrap はヘッダーの高さ（.bar の53px）ちょうどに伸ばして、はみ出しを切る。
-  // iPhoneでは .navwrap の箱がヘッダーより下へはみ出し、その下端がヘッダー下の細い横線に見えていた（2.1.11）
-  ".navwrap{position:relative;margin-left:auto;min-width:0;align-self:stretch;display:flex;align-items:center;overflow:hidden}" +
-  ".bar nav{min-width:0}" +
+  ".navwrap{position:relative;margin-left:auto;min-width:0}" +
   ".bar nav{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}" +
   ".bar nav::-webkit-scrollbar{display:none}" +
   ".bar nav a{padding:6px 10px;border-radius:999px;color:var(--sub);font-size:14px;white-space:nowrap}" +
@@ -222,7 +219,9 @@ const PAGE_STYLE =
   // 右端のぼかしは mask-image を使わず、背景色へのグラデーションを重ねて出す
   ".navwrap::after{content:'';position:absolute;top:0;right:0;bottom:0;width:32px;pointer-events:none;opacity:0;" +
   "background:linear-gradient(to right,transparent,var(--bg));transition:opacity .15s}" +
-  ".navwrap.more::after{opacity:1}" +
+  // 横に送れるときに付けるクラスは nav-more。「もっと見る」の .more（下線と余白つき）と同じ名前にすると、
+  // スマホでナビが入りきらないときだけ外枠に下線と余白が付き、ヘッダー下の細い横線に見えていた（2.1.13）
+  ".navwrap.nav-more::after{opacity:1}" +
   // ヘッダーの言語ボタン（🌐）。押すと7言語の一覧が出る（フッターまで下りなくても切り替えられる）
   "details.lang{position:relative;flex-shrink:0}" +
   "details.lang summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;border-radius:999px;font-size:18px}" +
@@ -455,7 +454,7 @@ function pageScript(lang) {
     "if(u.searchParams.get('reported')==='1'){" +
     "var t=document.getElementById('toast');if(t){t.hidden=false;setTimeout(function(){t.hidden=true},6000);}" +
     "u.searchParams.delete('reported');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
-    "var n=document.querySelector('.bar nav'),w=n&&n.parentNode;function f(){if(n)w.classList.toggle('more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
+    "var n=document.querySelector('.bar nav'),w=n&&n.parentNode;function f(){if(n)w.classList.toggle('nav-more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
     "if(n){n.addEventListener('scroll',f,{passive:true});addEventListener('resize',f);f();}" +
     "var b=document.querySelector('a.back');if(b){b.addEventListener('click',function(e){" +
     "try{if(document.referrer&&new URL(document.referrer).origin===location.origin&&history.length>1){e.preventDefault();history.back();}}catch(_){}});}})();";
