@@ -228,9 +228,11 @@ const PAGE_STYLE =
   "background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 0 15px var(--shadow);z-index:30}" +
   "details.lang .menu a,details.lang .menu span{padding:8px 12px;border-radius:8px;font-size:14px;white-space:nowrap}" +
   "details.lang .menu a:hover{background:var(--hover)}details.lang .menu .on{font-weight:700}" +
-  // スレッド画面などの「←」付きのヘッダーは、スマホではナビを2段目に回して見出しが切れないようにする
-  "@media (max-width:600px){.bar.has-back{flex-wrap:wrap;height:auto;row-gap:0;padding-top:6px}" +
-  ".bar.has-back .title{flex:1;min-width:0}.bar.has-back .navwrap{order:3;flex-basis:100%;margin-left:-8px;padding-bottom:4px}}" +
+  // 「←」付きのヘッダー（スレッド・プロフィール）もナビは1段の横スクロールのまま（2段に折り返さない）。
+  // 見出しが「スレ…」と切れないよう、見出しには最低4文字分の幅を取り、長い名前だけ「…」で省く。
+  // 狭くなった分はナビが縮んで横スクロールする
+  ".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}" +
+  "@media (max-width:600px){.bar .title{font-size:16px}}" +
   ".intro{padding:12px 16px;color:var(--sub);font-size:14px;border-bottom:1px solid var(--line)}" +
   ".intro a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}" +
   ".intro .iv{display:block;margin-top:6px;font-size:12px}" +
