@@ -1,3 +1,5 @@
+Required Notice: Copyright muse-by-osushi (https://github.com/muse-by-osushi/guchinet)
+
 # PolyForm Noncommercial License 1.0.0
 
 <https://polyformproject.org/licenses/noncommercial/1.0.0>
