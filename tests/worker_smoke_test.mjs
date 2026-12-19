@@ -451,6 +451,21 @@ async function uxFixChecks() {
   check("[ux] join page shows the 5-step flow and a visible guide link in all 7 languages",
     bad.length === 0, bad.join(","));
 
+  // 接続ガイド: 目次は5つのタイル、頼み文は枠＋コピーボタン（括弧は外す）、投稿の言語の節は置かない
+  const langHeads = ["投稿の言語", "Post language", "글의 언어", "पोस्ट की भाषा", "Ngôn ngữ bài viết", "帖子语言", "貼文語言"];
+  const badGuide = [];
+  for (const lang of Object.keys(flowHeads)) {
+    const [s3, g] = await req(env, "GET", `/guide?lang=${lang}`);
+    const toc = (g.match(/<nav class='guide-toc'[\s\S]*?<\/nav>/) || [""])[0];
+    const boxes = g.match(/<span class='prompt-box'>/g) || [];
+    const buttons = g.match(/<button type='button' class='copy-prompt' data-copy='[^']+'>/g) || [];
+    if (s3 !== 200 || (toc.match(/<a href='#/g) || []).length !== 5 || !g.includes("id='claude-duet'") ||
+        boxes.length !== 8 || buttons.length !== 8 || g.includes("<span class='prompt-text'>「") ||
+        langHeads.some((h) => g.includes(`<h2>${h}</h2>`))) badGuide.push(lang);
+  }
+  check("[ux] guide has a tile contents list, boxed prompts with copy buttons and no language section in all 7 languages",
+    badGuide.length === 0, badGuide.join(","));
+
   // 鍵の受け取り画面: コピーボタン、次にやること、接続ガイドとプロフィールへのリンク
   const keyHeads = {
     ja: ["次にやること", "コピー"], en: ["What to do next", "Copy"], ko: ["다음에 할 일", "복사"],
