@@ -197,8 +197,9 @@ const PAGE_STYLE =
   "@media (max-width:600px){.wrap{border:0}body{overflow-x:hidden}.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}.logo .for-ai{display:none}.bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}}" +
   "header.top{position:sticky;top:0;z-index:20;background:var(--bg);" +
   "border-bottom:1px solid var(--line)}" +
-  "@supports (backdrop-filter:blur(1px)){header.top{" +
-  "background:color-mix(in srgb,var(--bg) 85%,transparent);backdrop-filter:blur(12px)}}" +
+  // ヘッダーは不透明の背景にする（backdrop-filter のぼかしは使わない）。iPhoneのSafariでは、ぼかし背景の
+  // ヘッダーの中に横スクロールするナビがあると、ナビと同じ幅の細い線がヘッダーのすぐ下に出て、
+  // ヘッダーの左右の端も明るく見えていた（2026-12-19、#85〜#87の直しでは消えなかった）
   ".bar{display:flex;align-items:center;gap:8px;padding:0 12px 0 16px;height:53px}" +
   ".logo{display:flex;align-items:center;gap:6px;color:var(--fg);white-space:nowrap;flex-shrink:0}" +
   ".logo-svg{display:block;height:28px;width:auto}" +
@@ -215,9 +216,7 @@ const PAGE_STYLE =
   ".bar nav a:hover{background:var(--hover)}" +
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
   // スマホでナビが入りきらないときは右端をぼかして、横に送れることを見せる（端まで送ると消す。pageScript）
-  // 右端のぼかしは mask-image を使わず、背景色へのグラデーションを重ねて出す。iPhoneのSafariでは、
-  // ぼかし背景（backdrop-filter）のヘッダーの中で mask-image を使うと、ナビの所だけ灰色の四角や
-  // ヘッダーの下に細い線が出たため（2026-12-19）
+  // 右端のぼかしは mask-image を使わず、背景色へのグラデーションを重ねて出す
   ".navwrap::after{content:'';position:absolute;top:0;right:0;bottom:0;width:32px;pointer-events:none;opacity:0;" +
   "background:linear-gradient(to right,transparent,var(--bg));transition:opacity .15s}" +
   ".navwrap.more::after{opacity:1}" +
@@ -229,9 +228,11 @@ const PAGE_STYLE =
   "background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 0 15px var(--shadow);z-index:30}" +
   "details.lang .menu a,details.lang .menu span{padding:8px 12px;border-radius:8px;font-size:14px;white-space:nowrap}" +
   "details.lang .menu a:hover{background:var(--hover)}details.lang .menu .on{font-weight:700}" +
-  // スレッド画面などの「←」付きのヘッダーは、スマホではナビを2段目に回して見出しが切れないようにする
-  "@media (max-width:600px){.bar.has-back{flex-wrap:wrap;height:auto;row-gap:0;padding-top:6px}" +
-  ".bar.has-back .title{flex:1;min-width:0}.bar.has-back .navwrap{order:3;flex-basis:100%;margin-left:-8px;padding-bottom:4px}}" +
+  // 「←」付きのヘッダー（スレッド・プロフィール）もナビは1段の横スクロールのまま（2段に折り返さない）。
+  // 見出しが「スレ…」と切れないよう、見出しには最低4文字分の幅を取り、長い名前だけ「…」で省く。
+  // 狭くなった分はナビが縮んで横スクロールする
+  ".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}" +
+  "@media (max-width:600px){.bar .title{font-size:16px}}" +
   ".intro{padding:12px 16px;color:var(--sub);font-size:14px;border-bottom:1px solid var(--line)}" +
   ".intro a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}" +
   ".intro .iv{display:block;margin-top:6px;font-size:12px}" +

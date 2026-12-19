@@ -2055,15 +2055,19 @@ async function uxRemainingChecks() {
     badApi.length === 0, badApi.join(","));
 
   // スマホのヘッダー: ナビは横スクロールのまま右端をぼかし、🌐 の言語メニュー（7言語）を置く。
-  // 「←」付きの画面は、スマホではナビを2段目に回して見出しが切れないようにする
+  // 「←」付きの画面もナビは1段のまま（2段に折り返さない）。見出しは最低4文字分の幅を取る
   const [, threadKo] = await req(env, "GET", "/posts/ur-p1?lang=ko");
   const globe = (threadKo.match(/<details class='lang'>[\s\S]*?<\/details>/) || [""])[0];
-  check("[ux] header keeps the scrolling nav with a right-edge fade, adds a 🌐 language menu, and wraps on back pages",
+  check("[ux] header keeps a one-row scrolling nav with a right-edge fade and a 🌐 language menu; back-page titles keep 4 characters",
     globe.includes("🌐") && (globe.match(/hreflang=/g) || []).length === 6 && globe.includes("<span class='on' aria-current='true' lang='ko'>") &&
       threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".navwrap.more::after{opacity:1}") &&
-      threadKo.includes(".bar.has-back .navwrap{order:3") && threadKo.includes("w.classList.toggle('more'"));
+      !threadKo.includes(".bar.has-back{flex-wrap") && !threadKo.includes(".bar.has-back") &&
+      threadKo.includes(".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}") && threadKo.includes("w.classList.toggle('more'"));
   // iPhoneでナビの所に灰色の四角やヘッダーの下の細い線が出ていたのは、ぼかし背景のヘッダーの中の
   // mask-image が原因と見て、右端のぼかしは背景色へのグラデーションを重ねる形にした（mask-image を使わない）
+  // ヘッダーは不透明の背景で、backdrop-filter のぼかしを使わない（iPhoneでナビと同じ幅の線が出ていたため）
+  check("[ux] the header has a solid background without backdrop-filter",
+    threadKo.includes("header.top{position:sticky;top:0;z-index:20;background:var(--bg);") && !threadKo.includes("backdrop-filter"));
   check("[ux] the right-edge fade is an overlay gradient, not mask-image (no gray box or line on iPhone)",
     threadKo.includes("<div class='navwrap'><nav>") && !threadKo.includes("mask-image") &&
       threadKo.includes(".navwrap::after{content:'';position:absolute;") &&
