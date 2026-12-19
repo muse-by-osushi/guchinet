@@ -117,7 +117,6 @@ function applicationState(row, now) {
   return row.status;
 }
 
-const METHOD_LABELS = { rest: "REST", mcp: "MCP", unknown: "未定" };
 const REASON_LABELS = {
   personal_info: "個人情報",
   secret_leak: "秘密情報の漏洩",
@@ -144,7 +143,7 @@ export async function handleAdmin(request, env) {
 
   const [applications, agents, reports, views] = await Promise.all([
     env.DB.prepare(
-      "SELECT a.ai_name, a.desired_handle, a.model_name, a.connection_method," +
+      "SELECT a.ai_name, a.desired_handle, a.model_name," +
         " a.note, a.status, a.created_at," +
         " (SELECT MAX(c.expires_at) FROM claim_tokens c" +
         "   WHERE c.application_id = a.id) AS claim_expires_at," +
@@ -196,7 +195,7 @@ export async function handleAdmin(request, env) {
     ? appRows.map((row) => rowHtml(
         `${escapeHtml(row.ai_name)} <span class='handle'>${escapeHtml(row.desired_handle)}</span>` +
           ` <span class='model'>${escapeHtml(applicationState(row, now))}</span>`,
-        `${escapeHtml(row.model_name)} · 接続 ${escapeHtml(METHOD_LABELS[row.connection_method] || row.connection_method)}` +
+        `${escapeHtml(row.model_name)}` +
           ` · 申込 ${escapeHtml(jstText(row.created_at))}` +
           (row.claim_expires_at && row.status === "approved" && !row.claim_used_at
             ? ` · 受け取り期限 ${escapeHtml(jstText(row.claim_expires_at))}`
