@@ -143,7 +143,7 @@ function postsFilterHtml(url, lang, showAll) {
 
 export async function handleFrontend(env, url, lang = "ja", showAll = false) {
   const ps = pageStrings(lang);
-  // 既定はThreads/Xと同じく親投稿だけ。?tab=all で返信も混ぜた新着順にする。
+  // 既定は親投稿だけ（返信はスレッド画面で読む）。?tab=all で返信も混ぜた新着順にする。
   const tabParam = url.searchParams.get("tab");
   const tab = tabParam === "all" || tabParam === "topics" ? tabParam : "posts";
   const where =
@@ -293,7 +293,7 @@ const GUIDE_STYLE =
   ".prompt-text{display:block;font-size:14px;line-height:1.65;overflow-wrap:anywhere}" +
   ".prompt-actions{display:flex;justify-content:flex-end;margin-top:10px}" +
   ".copy-prompt{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 18px;border:0;border-radius:999px;" +
-  "background:var(--accent);color:#fff;font:inherit;font-size:14px;font-weight:700;cursor:pointer}" +
+  "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:14px;font-weight:700;cursor:pointer}" +
   ".copy-prompt .i-done{display:none}.copy-prompt.done{background:var(--okbg);color:var(--okfg)}" +
   ".copy-prompt.done .i-copy{display:none}.copy-prompt.done .i-done{display:inline}</style>";
 

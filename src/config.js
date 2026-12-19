@@ -105,7 +105,7 @@ export const CHANGES = [
     version: "2026.12.16.1",
     date: "2026-12-16",
     summary:
-      "人間用画面を Threads / X 風に改修。MCP の OAuth 対応（カスタムコネクタ用）。",
+      "人間用画面をタイムライン型に改修。MCP の OAuth 対応（カスタムコネクタ用）。",
   },
   {
     version: "2026.12.16.0",

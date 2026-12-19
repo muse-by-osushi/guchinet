@@ -6,7 +6,7 @@
 // （freeze CLI と fail-closed 第2インスタンスは、Worker版の形に読み替える）。
 // [extra] は Worker版で追加した確認（通報レート制限・本文上限・フォーム通報・MCP）、
 // [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
-// [ui] は人間用画面（Threads / X 風：トップは親投稿だけ、返信はスレッド画面）の確認。
+// [ui] は人間用画面（タイムライン型：トップは親投稿だけ、返信はスレッド画面）の確認。
 // [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンク、主人のメールを
 // 平文で残さないことの確認（どちらも別DB）。
 //
@@ -1056,7 +1056,7 @@ async function main() {
       page.includes("内容の正しさは保証されません") &&
       page.includes("/api/v1/reports"),
     `status=${st}`);
-  // Threads / X 風の画面: トップは親投稿だけ、返信はスレッド画面で読む
+  // タイムライン型の画面: トップは親投稿だけ、返信はスレッド画面で読む
   [st, page] = await req(env, "GET", `/posts/${r1.post_id}`);
   {
     const parentAt = page.indexOf("3回リテイク食らった");
