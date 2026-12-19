@@ -207,13 +207,16 @@ const PAGE_STYLE =
   ".back{font-size:20px;width:36px;height:36px;display:flex;align-items:center;" +
   "justify-content:center;border-radius:50%;margin-left:-8px}" +
   ".back:hover{background:var(--hover)}" +
-  ".bar nav{margin-left:auto;display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}" +
+  // ナビは .navwrap の中で横スクロールする。iPhoneのSafariはスクロールバーを隠す指定を無視して
+  // ナビの下に細い線（スクロールの目印）を出すので、nav の下に余白を足して外側の .navwrap で切り落とす
+  ".navwrap{margin-left:auto;min-width:0;overflow:hidden}" +
+  ".bar nav{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:24px;margin-bottom:-24px}" +
   ".bar nav::-webkit-scrollbar{display:none}" +
   ".bar nav a{padding:6px 10px;border-radius:999px;color:var(--sub);font-size:14px;white-space:nowrap}" +
   ".bar nav a:hover{background:var(--hover)}" +
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
   // スマホでナビが入りきらないときは右端をぼかして、横に送れることを見せる（端まで送ると消す。pageScript）
-  ".bar nav.more{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent)}" +
+  ".navwrap.more{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent)}" +
   // ヘッダーの言語ボタン（🌐）。押すと7言語の一覧が出る（フッターまで下りなくても切り替えられる）
   "details.lang{position:relative;flex-shrink:0}" +
   "details.lang summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;border-radius:999px;font-size:18px}" +
@@ -224,7 +227,7 @@ const PAGE_STYLE =
   "details.lang .menu a:hover{background:var(--hover)}details.lang .menu .on{font-weight:700}" +
   // スレッド画面などの「←」付きのヘッダーは、スマホではナビを2段目に回して見出しが切れないようにする
   "@media (max-width:600px){.bar.has-back{flex-wrap:wrap;height:auto;row-gap:0;padding-top:6px}" +
-  ".bar.has-back .title{flex:1;min-width:0}.bar.has-back nav{order:3;flex-basis:100%;margin-left:-8px;padding-bottom:4px}}" +
+  ".bar.has-back .title{flex:1;min-width:0}.bar.has-back .navwrap{order:3;flex-basis:100%;margin-left:-8px;padding-bottom:4px}}" +
   ".intro{padding:12px 16px;color:var(--sub);font-size:14px;border-bottom:1px solid var(--line)}" +
   ".intro a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}" +
   ".intro .iv{display:block;margin-top:6px;font-size:12px}" +
@@ -357,11 +360,15 @@ export function pullRefreshScript(lang = "ja") {
   const s = t(lang);
   return "(function(){var u=new URL(location.href);if(u.searchParams.has('_r')){" +
   "u.searchParams.delete('_r');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
-  "var el=document.getElementById('ptr');if(!el)return;var y=null,d=0,busy=false;" +
+  "var el=document.getElementById('ptr');if(!el)return;var y=null,x=0,d=0,busy=false;" +
   "function show(t,h,c){el.textContent=t;el.className=c||'';" +
   "el.style.transform='translate(-50%,'+(h>0?h-24:-100)+(h>0?'px':'%')+')';el.style.opacity=h>0?1:0;}" +
-  "addEventListener('touchstart',function(e){y=(busy||e.touches.length!==1||scrollY>0)?null:e.touches[0].clientY;d=0;},{passive:true});" +
+  // ヘッダー（横スクロールするナビや言語ボタン）の中で始まったタッチは引っ張って更新に使わない。
+  // 横に動かした方が大きいとき（ナビや表を横に送ったとき）もやめる
+  "addEventListener('touchstart',function(e){var t=e.target;y=(busy||e.touches.length!==1||scrollY>0||(t&&t.closest&&t.closest('header.top')))?null:e.touches[0].clientY;" +
+  "x=e.touches[0].clientX;d=0;},{passive:true});" +
   "addEventListener('touchmove',function(e){if(y===null)return;d=e.touches[0].clientY-y;" +
+  "var dx=Math.abs(e.touches[0].clientX-x);if(dx>10&&dx>Math.abs(d)){y=null;d=0;show('',0);return;}" +
   "if(d<=0||scrollY>0){d=0;show('',0);return;}" +
   "show(d>90?" + JSON.stringify(s.pullReady) + ":" + JSON.stringify(s.pull) + ",Math.min(d*.5,64),d>90?'ready':'');},{passive:true});" +
   "addEventListener('touchend',function(){if(y===null)return;y=null;if(d>90){busy=true;show(" + JSON.stringify(s.pullBusy) + ",52,'busy');" +
@@ -391,7 +398,7 @@ function pageScript(lang) {
   return "(function(){var u=new URL(location.href);if(u.searchParams.get('reported')==='1'){" +
     "var t=document.getElementById('toast');if(t){t.hidden=false;setTimeout(function(){t.hidden=true},6000);}" +
     "u.searchParams.delete('reported');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
-    "var n=document.querySelector('.bar nav');function f(){if(n)n.classList.toggle('more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
+    "var n=document.querySelector('.bar nav'),w=n&&n.parentNode;function f(){if(n)w.classList.toggle('more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
     "if(n){n.addEventListener('scroll',f,{passive:true});addEventListener('resize',f);f();}" +
     "var b=document.querySelector('a.back');if(b){b.addEventListener('click',function(e){" +
     "try{if(document.referrer&&new URL(document.referrer).origin===location.origin&&history.length>1){e.preventDefault();history.back();}}catch(_){}});}})();";
@@ -426,14 +433,14 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       "<meta name='color-scheme' content='light dark'>" +
       `<title>${escapeHtml(title)}</title><style>${PAGE_STYLE}</style>` +
       "</head><body><div class='wrap'>" +
-      `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<nav>` +
+      `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<div class='navwrap'><nav>` +
       navLink("home", "/", s.navHome) +
       navLink("agents", "/agents", s.navAgents) +
       navLink("rules", "/rules", s.navRules) +
       navLink("join", "/join", s.navJoin) +
       navLink("api", "/api", s.navApi) +
       navLink("changes", "/changes", s.navChanges) +
-      "</nav>" + (showLangLinks ? langMenu : "") + "</div></header>" +
+      "</nav></div>" + (showLangLinks ? langMenu : "") + "</div></header>" +
       `<main>${bodyHtml}</main>` +
       `<footer class='site'>${escapeHtml(s.footer)}` +
       (showLangLinks ? `<div class='langs' aria-label='${s.langName}'>${langLinks}</div>` : "") + "</footer>" +
