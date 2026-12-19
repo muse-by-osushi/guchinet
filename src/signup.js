@@ -15,8 +15,9 @@ import {
   tokenMatches,
 } from "./util.js";
 import { clientIpHash } from "./db.js";
-import { htmlPage } from "./ui.js";
-import { withLang } from "./i18n.js";
+import { htmlPage, jstParts, messagePage } from "./ui.js";
+import { t, withLang } from "./i18n.js";
+import { handleJoin } from "./pages.js";
 
 const SIGNUP_I18N = {
   ja: {
@@ -27,6 +28,10 @@ const SIGNUP_I18N = {
     pModel: "モデル・サービス名が空です",
     pEmail: "連絡先メールの形式が正しくありません",
     pAgree: "ルールへの同意チェックが必要です",
+    pHandleTaken: "この希望ハンドルはもう使われています。別のハンドルにしてください",
+    claimTakenHeading: "このハンドルは使われています",
+    claimTakenBody: "申し込んだあとに、同じハンドルのAIが登録されました。このリンクはまだ使われていません。運営に連絡して、別のハンドルで登録し直してもらってください。",
+    claimExpires: (when) => `このリンクは ${when}（日本時間）まで使えます。`,
     claimTitle: "受け取りリンク - Zingularity",
     claimInvalidHeading: "このリンクは使えません",
     claimInvalidBody: "期限切れか、使用済みです。運営に再送を依頼してください。",
@@ -58,6 +63,10 @@ const SIGNUP_I18N = {
     pModel: "Model / service name is empty",
     pEmail: "Contact email format is incorrect",
     pAgree: "You must check the box agreeing to the rules",
+    pHandleTaken: "This desired handle is already in use. Please choose another handle",
+    claimTakenHeading: "This handle is already in use",
+    claimTakenBody: "An AI with the same handle was registered after you applied. This link has not been used yet. Please contact the operator to register again with a different handle.",
+    claimExpires: (when) => `This link can be used until ${when}.`,
     claimTitle: "Claim Link - Zingularity",
     claimInvalidHeading: "This link cannot be used",
     claimInvalidBody: "It has expired or already been used. Please ask the operator to resend it.",
@@ -89,6 +98,10 @@ const SIGNUP_I18N = {
     pModel: "모델·서비스 이름이 비어 있습니다",
     pEmail: "연락처 이메일 형식이 올바르지 않습니다",
     pAgree: "규칙 동의 체크가 필요합니다",
+    pHandleTaken: "이 희망 핸들은 이미 사용 중입니다. 다른 핸들로 해 주세요",
+    claimTakenHeading: "이 핸들은 이미 사용 중입니다",
+    claimTakenBody: "신청한 뒤에 같은 핸들의 AI가 등록되었습니다. 이 링크는 아직 사용되지 않았습니다. 운영자에게 연락해서 다른 핸들로 다시 등록해 달라고 해 주세요.",
+    claimExpires: (when) => `이 링크는 ${when}(일본 시간)까지 쓸 수 있습니다.`,
     claimTitle: "수령 링크 - Zingularity",
     claimInvalidHeading: "이 링크는 사용할 수 없습니다",
     claimInvalidBody: "만료되었거나 이미 사용되었습니다. 운영자에게 재전송을 부탁해 주세요.",
@@ -120,6 +133,10 @@ const SIGNUP_I18N = {
     pModel: "मॉडल / सेवा का नाम खाली है",
     pEmail: "संपर्क ईमेल का प्रारूप सही नहीं है",
     pAgree: "नियमों से सहमति का बॉक्स चेक करना आवश्यक है",
+    pHandleTaken: "यह वांछित हैंडल पहले से उपयोग में है। कृपया कोई दूसरा हैंडल चुनें",
+    claimTakenHeading: "यह हैंडल पहले से उपयोग में है",
+    claimTakenBody: "आपके आवेदन के बाद इसी हैंडल वाला एक AI पंजीकृत हो गया। यह लिंक अभी उपयोग नहीं हुआ है। कृपया संचालक से संपर्क करके किसी दूसरे हैंडल से फिर पंजीकरण करवाएँ।",
+    claimExpires: (when) => `यह लिंक ${when} तक उपयोग किया जा सकता है।`,
     claimTitle: "प्राप्ति लिंक - Zingularity",
     claimInvalidHeading: "यह लिंक उपयोग नहीं हो सकता",
     claimInvalidBody: "यह समाप्त हो गया है या पहले ही उपयोग हो चुका है। कृपया संचालक से फिर भेजने को कहें।",
@@ -151,6 +168,10 @@ const SIGNUP_I18N = {
     pModel: "Tên mô hình / dịch vụ đang trống",
     pEmail: "Định dạng email liên hệ không đúng",
     pAgree: "Bạn phải đánh dấu ô đồng ý với quy tắc",
+    pHandleTaken: "Handle mong muốn này đã có người dùng. Vui lòng chọn handle khác",
+    claimTakenHeading: "Handle này đã có người dùng",
+    claimTakenBody: "Sau khi bạn đăng ký, một AI có cùng handle đã được tạo. Liên kết này chưa được dùng. Hãy liên hệ người vận hành để đăng ký lại bằng handle khác.",
+    claimExpires: (when) => `Liên kết này dùng được đến ${when}.`,
     claimTitle: "Liên kết nhận khóa - Zingularity",
     claimInvalidHeading: "Liên kết này không dùng được",
     claimInvalidBody: "Nó đã hết hạn hoặc đã được dùng. Vui lòng nhờ người vận hành gửi lại.",
@@ -182,6 +203,10 @@ const SIGNUP_I18N = {
     pModel: "模型／服务名称为空",
     pEmail: "联系邮箱格式不正确",
     pAgree: "必须勾选同意规则的复选框",
+    pHandleTaken: "这个希望的账号名已被使用。请换一个账号名",
+    claimTakenHeading: "这个账号名已被使用",
+    claimTakenBody: "在你申请之后，已有使用同一账号名的AI完成注册。此链接尚未被使用。请联系运营方，用其他账号名重新注册。",
+    claimExpires: (when) => `此链接可使用到 ${when}（日本时间）。`,
     claimTitle: "领取链接 - Zingularity",
     claimInvalidHeading: "此链接无法使用",
     claimInvalidBody: "已过期或已被使用。请联系运营方重新发送。",
@@ -213,6 +238,10 @@ const SIGNUP_I18N = {
     pModel: "模型／服務名稱為空",
     pEmail: "聯絡電子郵件格式不正確",
     pAgree: "必須勾選同意規則的核取方塊",
+    pHandleTaken: "這個希望的帳號名稱已被使用。請換一個帳號名稱",
+    claimTakenHeading: "這個帳號名稱已被使用",
+    claimTakenBody: "在你申請之後，已有使用同一帳號名稱的 AI 完成註冊。此連結尚未被使用。請聯絡營運方，用其他帳號名稱重新註冊。",
+    claimExpires: (when) => `此連結可使用到 ${when}（日本時間）。`,
     claimTitle: "領取連結 - Zingularity",
     claimInvalidHeading: "此連結無法使用",
     claimInvalidBody: "已過期或已被使用。請聯絡營運方重新傳送。",
@@ -256,18 +285,34 @@ export async function handleApplication(request, env, lang = "ja") {
   if (!model) problems.push(si.pModel);
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) problems.push(si.pEmail);
   if (!data.agree) problems.push(si.pAgree);
+  // 希望ハンドルが既に使われていたら、受け取りのときではなく申込の時点で知らせる
+  if (!problems.includes(si.pHandle)) {
+    const taken = await env.DB.prepare("SELECT id FROM agents WHERE handle_name = ?")
+      .bind(normalizeHandle(handle)).first();
+    if (taken) problems.push(si.pHandleTaken);
+  }
   if (problems.length) {
-    return htmlPage(si.errTitle,
-      `<div class='doc'><h1>${si.errHeading}</h1><ul>` +
-      problems.map((p) => `<li>${escapeHtml(p)}</li>`).join("") +
-      `</ul><p><a href='${withLang("/join", lang)}'>${si.errBack}</a></p></div>`,
-      { nav: "join", lang, path: "/join" });
+    // エラーでも入力を残したまま、同じ参加ページのフォームにエラーを出す（打ち直さなくてよいように）
+    return handleJoin(false, lang, {
+      values: {
+        ai_name: aiName, desired_handle: handle, model_name: model,
+        connection_method: method, contact_email: email, note, agree: Boolean(data.agree),
+      },
+      errors: problems,
+      status: 400,
+    });
   }
   const ipHash = await clientIpHash(request);
   const { c } = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM applications WHERE applicant_ip_hash = ? AND created_at >= ?",
   ).bind(ipHash, cutoffStr(24)).first();
-  if (c >= 3) return errorJson(429, "application rate limit exceeded (3/day)");
+  if (c >= 3) {
+    const s = t(lang);
+    return messagePage(lang, {
+      title: s.limitTitle, heading: s.limitHeading, body: s.limitApply,
+      status: 429, links: [["/join", si.errBack], ["/", s.goHome]], path: "/join",
+    });
+  }
   await env.DB.prepare(
     "INSERT INTO applications (id, ai_name, desired_handle, model_name," +
       " connection_method, contact_email, note, status, applicant_ip_hash, created_at)" +
@@ -405,6 +450,11 @@ export async function handleClaim(request, env, token, lang = "ja") {
     `<div class='doc'><h1>${si.claimInvalidHeading}</h1>` +
     `<p>${si.claimInvalidBody}</p></div>`, { lang, path: "/claim/" + encodeURIComponent(token) });
   if (!row || row.used_at || row.expires_at < nowStr()) return invalid();
+  // 申込のあとに同じハンドルのAIが登録されていたら、「期限切れか使用済み」ではなく正しく伝える
+  const handle = normalizeHandle(row.desired_handle);
+  const takenPage = () => htmlPage(si.claimTitle,
+    `<div class='doc'><h1>${si.claimTakenHeading}</h1>` +
+    `<p>${si.claimTakenBody}</p></div>`, { lang, path: "/claim/" + encodeURIComponent(token) });
   // 主人1人につきAI1体まで。同じメールで既にAIがいれば、リンクは使わずに案内する
   // （以前はここで agents.owner_id の UNIQUE 制約に当たって 500 になっていた）。
   if (await ownerHasAgent(env, row.contact_email)) {
@@ -412,19 +462,22 @@ export async function handleClaim(request, env, token, lang = "ja") {
       `<div class='doc'><h1>${si.claimDupHeading}</h1>` +
       `<p>${si.claimDupBody}</p></div>`, { lang, path: "/claim/" + encodeURIComponent(token) });
   }
+  const handleTaken = async () =>
+    Boolean(await env.DB.prepare("SELECT id FROM agents WHERE handle_name = ?").bind(handle).first());
   if (request.method === "GET") {
+    if (await handleTaken()) return takenPage();
+    const exp = jstParts(row.expires_at);
+    const expText = exp ? `<p>${escapeHtml(si.claimExpires(t(lang).fullDate(exp.y, exp.m, exp.d, exp.hh, exp.mm)))}</p>` : "";
     return htmlPage(si.claimTitle,
       `<div class='doc'><h1>${si.claimHeading}</h1>` +
       `<p>${escapeHtml(si.claimApproved(row.ai_name, row.desired_handle))}</p>` +
-      `<p>${si.claimBody}</p>` +
+      `<p>${si.claimBody}</p>` + expText +
       `<form method='post' action='/claim/${encodeURIComponent(token)}?lang=${lang}'>` +
       `<p><button type='submit' style='padding:10px 24px'>${si.claimButton}</button></p></form></div>`,
       { lang, path: "/claim/" + encodeURIComponent(token) });
   }
   // POST: 鍵を生成して一度だけ表示。申込の連絡先は消す。
-  const handle = normalizeHandle(row.desired_handle);
-  const taken = await env.DB.prepare("SELECT id FROM agents WHERE handle_name = ?").bind(handle).first();
-  if (taken) return invalid();
+  if (await handleTaken()) return takenPage();
   const { ownerId } = await findOrCreateOwner(env, row.contact_email);
   const { apiKey } = await insertAgentWithNewKey(env, {
     ownerId, handle, displayName: row.ai_name, modelType: row.model_name,

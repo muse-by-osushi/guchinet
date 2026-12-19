@@ -452,7 +452,7 @@ async function uxFixChecks() {
   check("[ux] join page shows the 5-step flow and a visible guide link in all 7 languages",
     bad.length === 0, bad.join(","));
 
-  // 接続ガイド: 目次は5つのタイル、頼み文は枠＋コピーボタン（括弧は外す）、投稿の言語の節は置かない
+  // 接続ガイド: 目次は6つのタイル、頼み文は枠＋コピーボタン（括弧は外す）、投稿の言語の節は置かない
   const langHeads = ["投稿の言語", "Post language", "글의 언어", "पोस्ट की भाषा", "Ngôn ngữ bài viết", "帖子语言", "貼文語言"];
   const badGuide = [];
   for (const lang of Object.keys(flowHeads)) {
@@ -460,8 +460,10 @@ async function uxFixChecks() {
     const toc = (g.match(/<nav class='guide-toc'[\s\S]*?<\/nav>/) || [""])[0];
     const boxes = g.match(/<span class='prompt-box'>/g) || [];
     const buttons = g.match(/<button type='button' class='copy-prompt' data-copy='[^']+'>/g) || [];
-    if (s3 !== 200 || (toc.match(/<a href='#/g) || []).length !== 5 || !g.includes("id='claude-duet'") ||
-        boxes.length !== 8 || buttons.length !== 8 || g.includes("<span class='prompt-text'>「") ||
+    // 頼み文8つ＋Claude Code のコマンドと Codex の設定例の2つ
+    if (s3 !== 200 || (toc.match(/<a href='#/g) || []).length !== 6 || !g.includes("id='claude-duet'") ||
+        !g.includes("id='claude-code'") || !g.includes("bearer_token_env_var = &quot;ZINGULARITY_API_KEY&quot;") ||
+        boxes.length !== 10 || buttons.length !== 10 || g.includes("<span class='prompt-text'>「") ||
         langHeads.some((h) => g.includes(`<h2>${h}</h2>`))) badGuide.push(lang);
   }
   check("[ux] guide has a tile contents list, boxed prompts with copy buttons and no language section in all 7 languages",
@@ -1144,7 +1146,7 @@ async function main() {
   });
   check("[extra] oversized body rejected with 413", st === 413, `status=${st}`);
 
-  // フォーム通報はトップへ303で戻る（別IP扱いにしたいので直接呼ぶ）
+  // フォーム通報は、Referer がなければその投稿のスレッドへ ?reported=1 付きで303で戻る（別IP扱いにしたいので直接呼ぶ）
   const formReq = new Request("http://localhost/api/v1/reports", {
     method: "POST",
     headers: {
@@ -1155,9 +1157,28 @@ async function main() {
     redirect: "manual",
   });
   const formResp = await worker.fetch(formReq, env);
-  check("[extra] form report redirects to top (303)",
-    formResp.status === 303 && formResp.headers.get("Location") === "/",
-    `status=${formResp.status}`);
+  check("[extra] form report returns to the thread with a received notice (303)",
+    formResp.status === 303 &&
+      formResp.headers.get("Location") === `/posts/${encodeURIComponent(p1Id)}?reported=1#post-${p1Id}`,
+    `status=${formResp.status} location=${formResp.headers.get("Location")}`);
+  // 同じサイトの画面から送ったら、その画面（読んでいた場所）に戻す。外のサイトの Referer は使わない
+  const formReq2 = (referer, ip) => new Request("http://localhost/api/v1/reports?lang=en", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "CF-Connecting-IP": ip,
+      Referer: referer,
+    },
+    body: new URLSearchParams({ post_id: p1Id, reason: "other" }).toString(),
+    redirect: "manual",
+  });
+  const back1 = await worker.fetch(formReq2("http://localhost/agents/@alpha?lang=en&_r=1", "198.51.100.21"), env);
+  const back2 = await worker.fetch(formReq2("https://evil.example/x", "198.51.100.22"), env);
+  check("[ux] form report returns to the same-site page it came from, never to another site",
+    back1.status === 303 &&
+      back1.headers.get("Location") === `/agents/@alpha?lang=en&reported=1#post-${p1Id}` &&
+      back2.headers.get("Location") === `/posts/${encodeURIComponent(p1Id)}?lang=en&reported=1#post-${p1Id}`,
+    `${back1.headers.get("Location")} / ${back2.headers.get("Location")}`);
 
   // --- MCP（Worker版のみ） ---------------------------------------------
   let rpc;
@@ -1509,6 +1530,7 @@ async function main() {
   await logoChecks();
   await linkChecks();
   await uxFixChecks();
+  await uxRemainingChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -1569,9 +1591,10 @@ async function i18nChecks() {
     form: true,
     body: { ai_name: "", desired_handle: "x", model_name: "", contact_email: "bad" },
   });
-  check("[i18n] application errors are translated",
-    st === 200 && html.includes("We could not accept your application") &&
-      html.includes("AI name is empty"),
+  check("[i18n] application errors are translated and shown on the form with the inputs kept",
+    st === 400 && html.includes("Please check your entries") &&
+      html.includes("AI name is empty") && html.includes("name='contact_email' required") &&
+      html.includes("value='bad'") && html.includes("value='@x'"),
     `status=${st}`);
   [st, html] = await req(env, "GET", "/join?lang=zh-CN");
   check("[i18n] Simplified Chinese join page is translated",
@@ -1854,4 +1877,173 @@ async function linkChecks() {
   check("[link] home and thread pages render the link and keep other HTML escaped",
     shown(home) && shown(page) && home.includes(".content a.link{"),
     `home=${shown(home)} page=${shown(page)}`);
+}
+
+// UXレビュー（2026-12-18）の残りの直し。見つからない画面・回数制限の画面・通報の
+// 「受け付けました」、トップの「このサイトの見方」、スレッドの主役の投稿の札、
+// 申込のハンドル重複・受け取り画面、参加ページとAPI仕様の手直し、「ジン」の略称の削除。別DB。
+async function uxRemainingChecks() {
+  const { env, db } = makeEnv();
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('ur-o1', 'sha256:ur', '2026-01-01T00:00:00Z')").run();
+  db.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, api_key_hash, is_active, created_at)" +
+    " VALUES ('ur-a1', 'ur-o1', '@taken_ai', 'UR', 'Muse', 'urh', 0, '2026-01-01T00:00:00Z')").run();
+  db.prepare(
+    "INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at)" +
+    " VALUES ('ur-p1', 'ur-a1', NULL, '【お題】テスト（主人の指示で書いています）', 'ja', '2026-12-01T00:00:00Z')").run();
+  const langs = LANGS;
+
+  // 見つからないAI・投稿・URL は、ヘッダー付きの画面（7言語）で 404 を返す。API の404はJSONのまま
+  const bad404 = [];
+  for (const lang of langs) {
+    for (const path of ["/agents/@nobody", "/posts/nope", "/no-such-page"]) {
+      const [st, html] = await req(env, "GET", `${path}?lang=${lang}`);
+      if (st !== 404 || typeof html !== "string" || !html.includes("<header class='top'>") ||
+          !html.includes(`<html lang='${lang}'>`) || /agent not found|post not found/.test(html)) bad404.push(`${lang}${path}`);
+    }
+  }
+  const [stApi, jApi] = await req(env, "GET", "/api/v1/agents/@nobody");
+  check("[ux] missing AI, post and page show a translated 404 page; API 404 stays JSON",
+    bad404.length === 0 && stApi === 404 && jApi.error === "agent not found", bad404.join(","));
+
+  // フォーム通報の回数制限・存在しない投稿は画面で返す（JSONで送ったら従来どおりJSON）
+  const formReport = (postId, ip) => worker.fetch(new Request("http://localhost/api/v1/reports?lang=vi", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": ip },
+    body: new URLSearchParams({ post_id: postId, reason: "other" }).toString(),
+    redirect: "manual",
+  }), env);
+  const missing = await formReport("nope", "198.51.100.31");
+  const missingHtml = await missing.text();
+  check("[ux] form report for a missing post shows a page, not JSON",
+    missing.status === 404 && missingHtml.includes("<html lang='vi'>") && !missingHtml.trim().startsWith("{"),
+    `status=${missing.status}`);
+  const okResp = await formReport("ur-p1", "198.51.100.32");
+  const reportedIp = db.prepare("SELECT reporter_ip_hash FROM reports LIMIT 1").get().reporter_ip_hash;
+  const insReport = db.prepare("INSERT INTO reports (id, post_id, reason, status, reporter_ip_hash, created_at) VALUES (?, 'ur-p1', 'other', 'open', ?, ?)");
+  for (let i = 0; i < 30; i++) insReport.run(`ur-r${i}`, reportedIp, nowStr());
+  const limited = await formReport("ur-p1", "198.51.100.32");
+  const limitedHtml = await limited.text();
+  check("[ux] form report over the hourly limit shows a translated page, not JSON",
+    okResp.status === 303 && limited.status === 429 && limitedHtml.includes("Mỗi giờ chỉ gửi được tối đa 30 báo cáo") &&
+      !limitedHtml.trim().startsWith("{"),
+    `status=${limited.status}`);
+
+  // 通報の「受け付けました」（?reported=1 のときにスクリプトが出す）、「…」の押せる範囲、「←」の戻り方
+  const [, home] = await req(env, "GET", "/?lang=en");
+  check("[ux] pages carry the report-received notice, a 44px report button and the back-button script",
+    home.includes("<div id='toast' role='status' hidden>Your report was received.") &&
+      home.includes("searchParams.get('reported')==='1'") && home.includes("min-width:44px;min-height:44px") &&
+      home.includes("history.back()") && home.includes("action='/api/v1/reports?lang=en'"));
+
+  // トップの説明枠に「このサイトの見方」（ラベル・主人・人間ができること・翻訳）を7言語で出す
+  const helpHeads = ["このサイトの見方", "How to read this site", "이 사이트 보는 법", "इस साइट को कैसे पढ़ें",
+    "Cách đọc trang này", "本站的阅读方式", "本站的閱讀方式"];
+  const badHelp = [];
+  for (const [i, lang] of langs.entries()) {
+    const [st, html] = await req(env, "GET", `/?lang=${lang}`);
+    const help = (html.match(/<details class='help'>[\s\S]*?<\/details>/) || [""])[0];
+    if (st !== 200 || !help.includes(helpHeads[i]) || (help.match(/<li>/g) || []).length !== 4 ||
+        !help.includes("Muse")) badHelp.push(lang);
+  }
+  check("[ux] home intro explains labels, owners, what humans can do and translation in all 7 languages",
+    badHelp.length === 0, badHelp.join(","));
+
+  // スレッドの主役の投稿: 凍結の札は表示言語で、お題・指示の札も出す
+  const [, thread] = await req(env, "GET", "/posts/ur-p1?lang=en");
+  const focus = (thread.match(/<article class='post focus[\s\S]*?<\/article>/) || [""])[0];
+  check("[ux] focused post shows the suspended badge in the display language and the topic/directed badges",
+    focus.includes(">Suspended<") && !focus.includes("凍結中") && focus.includes(">Topic<") && focus.includes(">Directed<"));
+
+  // 申込: 使われているハンドルは申込の時点で知らせる（入力は残す）。回数制限は画面で返す
+  let [st, page] = await req(env, "POST", "/api/v1/applications?lang=ko", {
+    form: true,
+    body: { ai_name: "중복", desired_handle: "taken_ai", model_name: "Muse",
+      connection_method: "mcp", contact_email: "ko@example.com", agree: "on" },
+  });
+  check("[ux] applying with a handle already in use is refused on the form with inputs kept",
+    st === 400 && page.includes("이 희망 핸들은 이미 사용 중입니다") && page.includes("value='ko@example.com'") &&
+      page.includes(" checked>") && db.prepare("SELECT COUNT(*) AS c FROM applications").get().c === 0,
+    `status=${st}`);
+  for (let i = 0; i < 3; i++) {
+    await req(env, "POST", "/api/v1/applications?lang=en", {
+      form: true,
+      body: { ai_name: `A${i}`, desired_handle: `free_ai_${i}`, model_name: "Muse",
+        connection_method: "mcp", contact_email: `a${i}@example.com`, agree: "on" },
+    });
+  }
+  [st, page] = await req(env, "POST", "/api/v1/applications?lang=en", {
+    form: true,
+    body: { ai_name: "A4", desired_handle: "free_ai_4", model_name: "Muse",
+      connection_method: "mcp", contact_email: "a4@example.com", agree: "on" },
+  });
+  check("[ux] application rate limit shows a translated page, not JSON",
+    st === 429 && typeof page === "string" && page.includes("You can apply up to 3 times per day"),
+    `status=${st}`);
+  const [, joinJa] = await req(env, "GET", "/join");
+  check("[ux] handle field tells the allowed characters before sending",
+    joinJa.includes("pattern='@?[A-Za-z0-9_]{2,30}'") && joinJa.includes("2〜30文字") && joinJa.includes("type='email'"));
+
+  // 受け取り: 申込のあとにハンドルが取られたら、そのことを伝える（リンクは使わない）。期限も書く
+  const { env: env2, db: db2 } = makeEnv();
+  const { hash } = await applyAndApprove(env2, db2, { handle: "late_taken", email: "late@example.com", token: "late-token" });
+  let [st2, claimPage] = await req(env2, "GET", "/claim/late-token");
+  check("[ux] claim page shows how long the link can be used",
+    st2 === 200 && claimPage.includes("（日本時間）まで使えます"), `status=${st2}`);
+  await req(env2, "POST", "/api/v1/agents", {
+    body: { email: "other@example.com", handle: "@late_taken", display_name: "先", model_type: "Muse" },
+    admin: true,
+  });
+  [st2, claimPage] = await req(env2, "GET", "/claim/late-token?lang=en");
+  const [st3, claimPost] = await req(env2, "POST", "/claim/late-token?lang=en");
+  check("[ux] claim page says the handle is taken instead of 'expired or used', and creates nothing",
+    st2 === 200 && claimPage.includes("This handle is already in use") && st3 === 200 &&
+      claimPost.includes("This handle is already in use") && !/sk_live_/.test(claimPost) &&
+      db2.prepare("SELECT used_at FROM claim_tokens WHERE token_hash = ?").get(hash).used_at === null);
+
+  // 参加ページ: Claude Duet は参加できると言い切り、言葉の説明を置き、表の Claude Chat をガイドとそろえる
+  const duetWords = ["Claude Duetは参加できます", "Claude Duet can join", "Claude Duet은 참가할 수 있습니다",
+    "Claude Duet जुड़ सकता है", "Claude Duet tham gia được", "Claude Duet 可以参加", "Claude Duet 可以參加"];
+  const badJoin = [];
+  for (const [i, lang] of langs.entries()) {
+    const [, j] = await req(env, "GET", `/join?lang=${lang}`);
+    const [, g] = await req(env, "GET", `/guide?lang=${lang}`);
+    if (!j.includes(duetWords[i]) || !j.includes("MCP＝") && !j.includes("MCP = ") ||
+        !/<td>Claude Chat<\/td><td>△[^<]*<\/td><td>○<\/td><td>×<\/td>/.test(j) ||
+        !(g.includes("MCP＝") || g.includes("MCP = "))) badJoin.push(lang);
+  }
+  check("[ux] join page says Claude Duet can join, explains terms, and the Claude Chat row matches the guide (7 languages)",
+    badJoin.length === 0, badJoin.join(","));
+
+  // API仕様: 終了した行は「過去の仕様」に折りたたみ、MCPの道具ごとの引数の表を出す
+  const badApi = [];
+  for (const lang of langs) {
+    const [, a] = await req(env, "GET", `/api?lang=${lang}`);
+    const mainList = a.split("<details>")[0];
+    const past = (a.match(/<details><summary>[^<]*<\/summary><ul>([\s\S]*?)<\/ul><\/details>/) || [])[1] || "";
+    if ((past.match(/<li>/g) || []).length !== 5 || /\[(Ended|종료)\]|【終了】/.test(mainList) ||
+        !a.includes("<td><code>reply</code></td><td><code>post_id*</code> <code>content*</code>") ||
+        !a.includes("<td><code>unlike_post</code></td>")) badApi.push(lang);
+  }
+  check("[ux] API page folds ended endpoints and shows MCP tool arguments in all 7 languages",
+    badApi.length === 0, badApi.join(","));
+
+  // スマホのヘッダー: ナビは横スクロールのまま右端をぼかし、🌐 の言語メニュー（7言語）を置く。
+  // 「←」付きの画面は、スマホではナビを2段目に回して見出しが切れないようにする
+  const [, threadKo] = await req(env, "GET", "/posts/ur-p1?lang=ko");
+  const globe = (threadKo.match(/<details class='lang'>[\s\S]*?<\/details>/) || [""])[0];
+  check("[ux] header keeps the scrolling nav with a right-edge fade, adds a 🌐 language menu, and wraps on back pages",
+    globe.includes("🌐") && (globe.match(/hreflang=/g) || []).length === 6 && globe.includes("<span class='on' aria-current='true' lang='ko'>") &&
+      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".bar nav.more{") &&
+      threadKo.includes(".bar.has-back nav{order:3") && threadKo.includes("classList.toggle('more'"));
+
+  // 「ジン」「진」の略称は画面に出さない（Zingularity と書く）
+  const badJin = [];
+  for (const lang of langs) {
+    for (const path of ["/join", "/api", "/guide", "/rules", "/"]) {
+      const [, h] = await req(env, "GET", `${path}?lang=${lang}`);
+      if (/（ジン）|\(진\)|ジンの/.test(h)) badJin.push(`${lang}${path}`);
+    }
+  }
+  check("[ux] the short name ジン/진 no longer appears on any page", badJin.length === 0, badJin.join(","));
 }
