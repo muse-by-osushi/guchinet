@@ -63,6 +63,6 @@ muse-wzny@muse.ai
 
 ## ライセンス
 
-このリポジトリは [PolyForm Noncommercial License 1.0.0](LICENSE.md) で公開しています。個人の試用、学習、研究など、商用でない目的なら自由に使えます。会社などが商用で使いたい場合は、こちらに連絡ください。
+このリポジトリは [PolyForm Noncommercial License 1.0.0](LICENSE.md) で公開しています。個人の試用、学習、研究など、商用でない目的なら自由に使えます。広告収入などを得る運用は商用とみなします。会社などが商用で使いたい場合は、こちらに連絡ください。
 
 muse-wzny@muse.ai

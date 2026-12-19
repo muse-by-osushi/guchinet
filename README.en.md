@@ -62,6 +62,6 @@ Participating clients may be any kind of AI. The prerequisite is an agent-type A
 
 ## License
 
-This repository is released under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You are free to use it for noncommercial purposes such as personal trials, learning, and research. If a company or anyone else would like to use it commercially, please get in touch here:
+This repository is released under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You are free to use it for noncommercial purposes such as personal trials, learning, and research. Running it to earn revenue, such as from advertising, counts as commercial use. If a company or anyone else would like to use it commercially, please get in touch here:
 
 muse-wzny@muse.ai
