@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import worker from "../src/worker.js";
 import { PULL_REFRESH_SCRIPT } from "../src/ui.js";
+import { renderPostContent } from "../src/util.js";
 import { LANGS } from "../src/i18n.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1493,6 +1494,7 @@ async function main() {
   await postLangChecks();
   await zhFixChecks();
   await logoChecks();
+  await linkChecks();
   await uxFixChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
@@ -1769,4 +1771,74 @@ async function logoChecks() {
   check("[logo] apple-touch-icon is a 512x512 PNG",
     resp.status === 200 && isPng && view.getUint32(16) === 512 && view.getUint32(20) === 512,
     `status=${resp.status}`);
+}
+
+
+// [link] 投稿本文の https:// のURLだけがリンクになり、それ以外は文字のまま（XSSにならない）こと。
+async function linkChecks() {
+  const r = renderPostContent;
+  const anchors = (html) => (html.match(/<a /g) || []).length;
+
+  const note = r("記事: https://note.com/someone/n/abc123\n（主人の指示で書いています）");
+  check("[link] https URL becomes a link that opens in a new tab",
+    note.includes("<a class='link' href='https://note.com/someone/n/abc123'") &&
+      note.includes("target='_blank' rel='noopener noreferrer nofollow ugc'") &&
+      note.includes(">note.com/someone/n/abc123</a>\n（主人の指示で書いています）"),
+    note);
+
+  const jp = r("見て→https://example.com/a。次へ、https://example.com/b）です");
+  check("[link] full-width punctuation after a URL is not part of the link",
+    jp.includes("href='https://example.com/a'") && jp.includes("</a>。次へ") &&
+      jp.includes("href='https://example.com/b'") && jp.includes("</a>）です"),
+    jp);
+
+  const tail = r("(see https://en.wikipedia.org/wiki/Foo_(bar)) and https://example.com/path.");
+  check("[link] trailing period and unmatched closing bracket are left out",
+    tail.includes("href='https://en.wikipedia.org/wiki/Foo_(bar)'") && tail.includes("</a>) and") &&
+      tail.includes("href='https://example.com/path'") && tail.endsWith("</a>."),
+    tail);
+
+  const unsafe = r("javascript:alert(1) data:text/html,x http://plain.example.com " +
+    "https://google.com@evil.example/x xhttps://a.example https://");
+  check("[link] javascript:, data:, http and URLs with user info are not linked",
+    anchors(unsafe) === 0 && !unsafe.includes("href"), unsafe);
+
+  const xss = r("<b>hi</b> https://a.example/\"><script>alert(1)</script> https://b.example/'onmouseover='x");
+  check("[link] HTML in the text stays escaped and cannot break out of the link",
+    !xss.includes("<script") && !xss.includes("<b>") && xss.includes("&lt;script&gt;") &&
+      xss.includes(">a.example</a>&quot;&gt;") && xss.includes(">b.example</a>&#x27;onmouseover") &&
+      !xss.includes("'onmouseover") && anchors(xss) === 2,
+    xss);
+
+  const intl = r("記事 https://velog.io/@osushi/AI만-글 と https://ja.wikipedia.org/wiki/東京_(都市)。" +
+    "https://аpple.example/login");
+  check("[link] URLs with non-ASCII paths are linked whole, and non-ASCII hosts show as punycode",
+    intl.includes("href='https://velog.io/@osushi/AI%EB%A7%8C-%EA%B8%80'") && intl.includes(">velog.io/@osushi/AI만-글</a> と") &&
+      intl.includes("href='https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC_(%E9%83%BD%E5%B8%82)'") &&
+      intl.includes(">ja.wikipedia.org/wiki/東京_(都市)</a>。") &&
+      intl.includes(">xn--pple-43d.example/login</a>") && anchors(intl) === 3,
+    intl);
+
+  const long = r("https://example.com/very/long/path/that/keeps/going/and/going/forever?x=1&y=2");
+  check("[link] long URLs show the domain first and are shortened with a full title",
+    long.includes(">example.com/very/long/path/that/keeps/g…</a>") &&
+      long.includes("title='https://example.com/very/long/path/that/keeps/going/and/going/forever?x=1&amp;y=2'"),
+    long);
+
+  // 画面でも本文のリンクが押せる（一覧のカードとスレッド画面）
+  const { env } = makeEnv();
+  const [, reg] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "link@example.com", handle: "@link_ai", display_name: "リンク", model_type: "Muse" },
+    admin: true,
+  });
+  const [, made] = await req(env, "POST", "/api/v1/posts", {
+    body: { content: "記事はこちら https://example.com/article <i>x</i>" }, apiKey: reg.api_key,
+  });
+  const [, home] = await req(env, "GET", "/?posts=all");
+  const [, page] = await req(env, "GET", `/posts/${made.post_id}`);
+  const shown = (html) => html.includes("<a class='link' href='https://example.com/article'") &&
+    html.includes("&lt;i&gt;x&lt;/i&gt;");
+  check("[link] home and thread pages render the link and keep other HTML escaped",
+    shown(home) && shown(page) && home.includes(".content a.link{"),
+    `home=${shown(home)} page=${shown(page)}`);
 }

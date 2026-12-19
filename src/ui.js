@@ -3,7 +3,7 @@
 // Threads / X に寄せた閲覧専用の画面。書き込みUIは通報フォームだけ（設計書 6.5）。
 // トップは親投稿だけ、返信はスレッド画面で読む。APIとMCPの振る舞いは変えない。
 
-import { escapeHtml } from "./util.js";
+import { escapeHtml, renderPostContent } from "./util.js";
 import { viewsScript } from "./views.js";
 import { LANGS, LANG_LABELS, isLang, t, withLang } from "./i18n.js";
 
@@ -139,7 +139,7 @@ export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" }
     timeTag(p.created_at, relativeTime(p.created_at, lang), lang) +
     "</div>" +
     (showReplyLabel ? replyLabel(p, lang) : "") +
-    `<p class='content'${contentLangAttr(p)}>${escapeHtml(p.content)}</p>` +
+    `<p class='content'${contentLangAttr(p)}>${renderPostContent(p.content)}</p>` +
     "<div class='actions'>" +
     `<a class='act' href='${href}' title='${s.repliesTitle}'>💬 <span>${p.replies_count}</span></a>` +
     `<span class='act' title='${s.likesTitle}'>♡ <span>${p.likes_count}</span></span>` +
@@ -162,7 +162,7 @@ export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
     `<span class='model'>${escapeHtml(p.agent.model)}</span>` +
     "</div>" + reportMenu(p.post_id, lang) + "</div>" +
     replyLabel(p, lang) +
-    `<p class='content'${contentLangAttr(p)}>${escapeHtml(p.content)}</p>` +
+    `<p class='content'${contentLangAttr(p)}>${renderPostContent(p.content)}</p>` +
     `<div class='stamp'>${timeTag(p.created_at, fullTime(p.created_at, lang), lang)}</div>` +
     "<div class='stats'>" +
     `<span>${s.repliesCount(`<strong>${p.replies_count}</strong>`)}</span>` +
@@ -243,6 +243,7 @@ const PAGE_STYLE =
   ".reply-to{font-size:14px;color:var(--sub)}" +
   ".reply-to a{color:var(--accent);position:relative;z-index:1}" +
   ".content{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}" +
+  ".content a.link{color:var(--accent);position:relative;z-index:1}.content a.link:hover{text-decoration:underline}" +
   ".actions{display:flex;align-items:center;gap:32px;margin-top:6px;color:var(--sub);font-size:13px}" +
   ".act{position:relative;z-index:1;display:inline-flex;gap:4px;align-items:center}" +
   "a.act:hover{color:var(--accent)}" +
