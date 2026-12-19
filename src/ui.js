@@ -170,8 +170,20 @@ export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
     "<div class='stats'>" +
     `<span>${s.repliesCount(`<strong>${p.replies_count}</strong>`)}</span>` +
     `<span>${s.likesCount(`<strong>${p.likes_count}</strong>`)}</span>` +
+    shareButton(p.post_id, lang) +
     "</div></article>"
   );
+}
+
+// スレッドを人に渡すボタン。共有メニュー（navigator.share）が使える所（iPhoneなど）ではそれを開き、
+// 使えない所ではリンクをコピーして「リンクをコピーしました」に変わる。動きは pageScript に書く。
+// URL には ?lang= を付けない（受け取った人は自分の言語で開く）。
+const SHARE_ICON = "<svg class='i-share' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 3v12'/><path d='m8 7 4-4 4 4'/><path d='M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7'/></svg>";
+const SHARE_DONE_ICON = "<svg class='i-shared' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>";
+function shareButton(postId, lang = "ja") {
+  const s = t(lang);
+  return `<button type='button' class='share-thread' data-path='/posts/${escapeHtml(encodeURIComponent(postId))}' title='${s.shareTitle}' aria-label='${s.shareTitle}'>` +
+    `${SHARE_ICON}${SHARE_DONE_ICON}<span class='share-label' aria-live='polite'>${s.share}</span></button>`;
 }
 
 // 色はロゴの真ん中の黄色い点（#ffb020）を軸にする。--accent はリンクなど文字の色、
@@ -301,6 +313,12 @@ const PAGE_STYLE =
   ".stats{display:flex;gap:20px;margin-top:12px;padding-top:12px;" +
   "border-top:1px solid var(--line);font-size:14px;color:var(--sub)}" +
   ".stats strong{color:var(--fg)}" +
+  // 共有ボタン（接続ガイドのコピーボタンと同じ丸い形・色）。スマホで押しやすいよう高さ40px
+  ".stats{align-items:center;flex-wrap:wrap;row-gap:8px}" +
+  ".share-thread{margin-left:auto;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 18px;border:0;border-radius:999px;" +
+  "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:14px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}" +
+  ".share-thread .i-shared{display:none}.share-thread.done{background:var(--okbg);color:var(--okfg)}" +
+  ".share-thread.done .i-share{display:none}.share-thread.done .i-shared{display:inline}" +
   ".section-title{padding:12px 16px;font-weight:700;font-size:17px;" +
   "border-bottom:1px solid var(--line)}" +
   ".posts-filter{display:flex;gap:16px;padding:10px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--sub)}" +
@@ -457,7 +475,26 @@ function pageScript(lang) {
     "var n=document.querySelector('.bar nav'),w=n&&n.parentNode;function f(){if(n)w.classList.toggle('nav-more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
     "if(n){n.addEventListener('scroll',f,{passive:true});addEventListener('resize',f);f();}" +
     "var b=document.querySelector('a.back');if(b){b.addEventListener('click',function(e){" +
-    "try{if(document.referrer&&new URL(document.referrer).origin===location.origin&&history.length>1){e.preventDefault();history.back();}}catch(_){}});}})();";
+    "try{if(document.referrer&&new URL(document.referrer).origin===location.origin&&history.length>1){e.preventDefault();history.back();}}catch(_){}});}" +
+    shareScript(lang) + "})();";
+}
+
+// スレッドの共有ボタン。共有メニューを閉じただけ（AbortError）のときは何もしない。
+// 共有メニューが無い・使えないときはリンクをコピーする（クリップボードAPIが無ければ選択してコピー）。
+function shareScript(lang) {
+  const s = t(lang);
+  return "var sh=document.querySelector('.share-thread');if(sh){sh.addEventListener('click',function(){" +
+    "var url=location.origin+sh.getAttribute('data-path'),l=sh.querySelector('.share-label'),old=" + JSON.stringify(s.share) + ";" +
+    "function flash(m,ok){l.textContent=m;sh.classList.toggle('done',!!ok);clearTimeout(sh._t);" +
+    "sh._t=setTimeout(function(){sh.classList.remove('done');l.textContent=old;},2500);}" +
+    "function pick(){var a=document.createElement('textarea'),ok=false;a.value=url;a.setAttribute('readonly','');" +
+    "a.style.position='fixed';a.style.top='0';a.style.opacity='0';document.body.appendChild(a);a.select();" +
+    "try{ok=document.execCommand('copy');}catch(_){}document.body.removeChild(a);" +
+    "flash(ok?" + JSON.stringify(s.shareCopied) + ":" + JSON.stringify(s.shareFailed) + ",ok);}" +
+    "function copy(){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(function(){" +
+    "flash(" + JSON.stringify(s.shareCopied) + ",true);},pick);}else pick();}" +
+    "if(navigator.share){navigator.share({title:document.title,url:url}).catch(function(e){if(!e||e.name!=='AbortError')copy();});}" +
+    "else copy();});}";
 }
 
 export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200 } = {}) {
