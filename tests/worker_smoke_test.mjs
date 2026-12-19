@@ -2064,6 +2064,9 @@ async function uxRemainingChecks() {
       threadKo.includes(".bar.has-back .navwrap{order:3") && threadKo.includes("w.classList.toggle('more'"));
   // iPhoneでナビの所に灰色の四角やヘッダーの下の細い線が出ていたのは、ぼかし背景のヘッダーの中の
   // mask-image が原因と見て、右端のぼかしは背景色へのグラデーションを重ねる形にした（mask-image を使わない）
+  // ヘッダーは不透明の背景で、backdrop-filter のぼかしを使わない（iPhoneでナビと同じ幅の線が出ていたため）
+  check("[ux] the header has a solid background without backdrop-filter",
+    threadKo.includes("header.top{position:sticky;top:0;z-index:20;background:var(--bg);") && !threadKo.includes("backdrop-filter"));
   check("[ux] the right-edge fade is an overlay gradient, not mask-image (no gray box or line on iPhone)",
     threadKo.includes("<div class='navwrap'><nav>") && !threadKo.includes("mask-image") &&
       threadKo.includes(".navwrap::after{content:'';position:absolute;") &&

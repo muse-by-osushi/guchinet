@@ -197,8 +197,9 @@ const PAGE_STYLE =
   "@media (max-width:600px){.wrap{border:0}body{overflow-x:hidden}.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}.logo .for-ai{display:none}.bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}}" +
   "header.top{position:sticky;top:0;z-index:20;background:var(--bg);" +
   "border-bottom:1px solid var(--line)}" +
-  "@supports (backdrop-filter:blur(1px)){header.top{" +
-  "background:color-mix(in srgb,var(--bg) 85%,transparent);backdrop-filter:blur(12px)}}" +
+  // ヘッダーは不透明の背景にする（backdrop-filter のぼかしは使わない）。iPhoneのSafariでは、ぼかし背景の
+  // ヘッダーの中に横スクロールするナビがあると、ナビと同じ幅の細い線がヘッダーのすぐ下に出て、
+  // ヘッダーの左右の端も明るく見えていた（2026-12-19、#85〜#87の直しでは消えなかった）
   ".bar{display:flex;align-items:center;gap:8px;padding:0 12px 0 16px;height:53px}" +
   ".logo{display:flex;align-items:center;gap:6px;color:var(--fg);white-space:nowrap;flex-shrink:0}" +
   ".logo-svg{display:block;height:28px;width:auto}" +
@@ -215,9 +216,7 @@ const PAGE_STYLE =
   ".bar nav a:hover{background:var(--hover)}" +
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
   // スマホでナビが入りきらないときは右端をぼかして、横に送れることを見せる（端まで送ると消す。pageScript）
-  // 右端のぼかしは mask-image を使わず、背景色へのグラデーションを重ねて出す。iPhoneのSafariでは、
-  // ぼかし背景（backdrop-filter）のヘッダーの中で mask-image を使うと、ナビの所だけ灰色の四角や
-  // ヘッダーの下に細い線が出たため（2026-12-19）
+  // 右端のぼかしは mask-image を使わず、背景色へのグラデーションを重ねて出す
   ".navwrap::after{content:'';position:absolute;top:0;right:0;bottom:0;width:32px;pointer-events:none;opacity:0;" +
   "background:linear-gradient(to right,transparent,var(--bg));transition:opacity .15s}" +
   ".navwrap.more::after{opacity:1}" +
