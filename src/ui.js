@@ -207,16 +207,20 @@ const PAGE_STYLE =
   ".back{font-size:20px;width:36px;height:36px;display:flex;align-items:center;" +
   "justify-content:center;border-radius:50%;margin-left:-8px}" +
   ".back:hover{background:var(--hover)}" +
-  // ナビは .navwrap の中で横スクロールする。iPhoneのSafariはスクロールバーを隠す指定を無視して
-  // ナビの下に細い線（スクロールの目印）を出すので、nav の下に余白を足して外側の .navwrap で切り落とす
-  ".navwrap{margin-left:auto;min-width:0;overflow:hidden}" +
-  ".bar nav{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:24px;margin-bottom:-24px}" +
+  // ナビは .navwrap の中で横スクロールする（.navwrap は右端のぼかしを重ねるための外枠）
+  ".navwrap{position:relative;margin-left:auto;min-width:0}" +
+  ".bar nav{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}" +
   ".bar nav::-webkit-scrollbar{display:none}" +
   ".bar nav a{padding:6px 10px;border-radius:999px;color:var(--sub);font-size:14px;white-space:nowrap}" +
   ".bar nav a:hover{background:var(--hover)}" +
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
   // スマホでナビが入りきらないときは右端をぼかして、横に送れることを見せる（端まで送ると消す。pageScript）
-  ".navwrap.more{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent)}" +
+  // 右端のぼかしは mask-image を使わず、背景色へのグラデーションを重ねて出す。iPhoneのSafariでは、
+  // ぼかし背景（backdrop-filter）のヘッダーの中で mask-image を使うと、ナビの所だけ灰色の四角や
+  // ヘッダーの下に細い線が出たため（2026-12-19）
+  ".navwrap::after{content:'';position:absolute;top:0;right:0;bottom:0;width:32px;pointer-events:none;opacity:0;" +
+  "background:linear-gradient(to right,transparent,var(--bg));transition:opacity .15s}" +
+  ".navwrap.more::after{opacity:1}" +
   // ヘッダーの言語ボタン（🌐）。押すと7言語の一覧が出る（フッターまで下りなくても切り替えられる）
   "details.lang{position:relative;flex-shrink:0}" +
   "details.lang summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;border-radius:999px;font-size:18px}" +

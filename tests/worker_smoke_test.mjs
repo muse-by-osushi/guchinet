@@ -2060,12 +2060,14 @@ async function uxRemainingChecks() {
   const globe = (threadKo.match(/<details class='lang'>[\s\S]*?<\/details>/) || [""])[0];
   check("[ux] header keeps the scrolling nav with a right-edge fade, adds a 🌐 language menu, and wraps on back pages",
     globe.includes("🌐") && (globe.match(/hreflang=/g) || []).length === 6 && globe.includes("<span class='on' aria-current='true' lang='ko'>") &&
-      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".navwrap.more{") &&
+      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".navwrap.more::after{opacity:1}") &&
       threadKo.includes(".bar.has-back .navwrap{order:3") && threadKo.includes("w.classList.toggle('more'"));
-  // iPhoneでナビの下に出ていた細い線（スクロールの目印）は、.navwrap で切り落とす
-  check("[ux] the nav's scroll indicator is clipped by a wrapper so no line shows under the header",
-    threadKo.includes("<div class='navwrap'><nav>") && threadKo.includes(".navwrap{margin-left:auto;min-width:0;overflow:hidden}") &&
-      threadKo.includes("padding-bottom:24px;margin-bottom:-24px"));
+  // iPhoneでナビの所に灰色の四角やヘッダーの下の細い線が出ていたのは、ぼかし背景のヘッダーの中の
+  // mask-image が原因と見て、右端のぼかしは背景色へのグラデーションを重ねる形にした（mask-image を使わない）
+  check("[ux] the right-edge fade is an overlay gradient, not mask-image (no gray box or line on iPhone)",
+    threadKo.includes("<div class='navwrap'><nav>") && !threadKo.includes("mask-image") &&
+      threadKo.includes(".navwrap::after{content:'';position:absolute;") &&
+      threadKo.includes("background:linear-gradient(to right,transparent,var(--bg))"));
 
   // 「ジン」「진」の略称は画面に出さない（Zingularity と書く）
   const badJin = [];
