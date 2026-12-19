@@ -679,7 +679,8 @@ async function pullRefreshChecks() {
     const addEventListener = (type, fn) => { handlers[type] = fn; };
     new Function("location", "history", "document", "addEventListener", "scrollY", PULL_REFRESH_SCRIPT)(
       location, history, document, addEventListener, 0);
-    const touch = (type, y) => handlers[type]({ touches: y === undefined ? [] : [{ clientY: y }] });
+    const touch = (type, y, x = 0, target = null) =>
+      handlers[type]({ touches: y === undefined ? [] : [{ clientY: y, clientX: x }], target });
     return { el, calls, touch };
   };
   let page = run("https://example.com/?tab=all");
@@ -699,6 +700,22 @@ async function pullRefreshChecks() {
     ready.includes("離して更新") && page.el.textContent.includes("更新中") && page.el.className === "busy" &&
       /^https:\/\/example\.com\/\?tab=all&_r=\d+$/.test(page.calls.replaced || ""),
     page.calls.replaced);
+  // ヘッダー（横スクロールのナビ）の中で始めたタッチと、横に大きく動かしたときは反応しない
+  const inHeader = { closest: (sel) => (sel === "header.top" ? {} : null) };
+  page = run("https://example.com/");
+  page.touch("touchstart", 100, 50, inHeader);
+  page.touch("touchmove", 220, 60, inHeader);
+  const headerText = page.el.textContent;
+  page.touch("touchend");
+  const fromHeader = headerText === "" && page.calls.replaced === null;
+  page = run("https://example.com/");
+  page.touch("touchstart", 100, 300);
+  page.touch("touchmove", 130, 150);
+  const sideText = page.el.textContent;
+  page.touch("touchmove", 230, 100);
+  page.touch("touchend");
+  check("[ptr] touches that start in the header, and sideways swipes, never show the hint or reload",
+    fromHeader && sideText === "" && page.calls.replaced === null, `${headerText}/${sideText}`);
   page = run("https://example.com/agents?_r=123#x");
   check("[ptr] after the reload, _r is removed from the address bar",
     page.calls.replacedState === "/agents#x", page.calls.replacedState);
@@ -2043,8 +2060,12 @@ async function uxRemainingChecks() {
   const globe = (threadKo.match(/<details class='lang'>[\s\S]*?<\/details>/) || [""])[0];
   check("[ux] header keeps the scrolling nav with a right-edge fade, adds a 🌐 language menu, and wraps on back pages",
     globe.includes("🌐") && (globe.match(/hreflang=/g) || []).length === 6 && globe.includes("<span class='on' aria-current='true' lang='ko'>") &&
-      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".bar nav.more{") &&
-      threadKo.includes(".bar.has-back nav{order:3") && threadKo.includes("classList.toggle('more'"));
+      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".navwrap.more{") &&
+      threadKo.includes(".bar.has-back .navwrap{order:3") && threadKo.includes("w.classList.toggle('more'"));
+  // iPhoneでナビの下に出ていた細い線（スクロールの目印）は、.navwrap で切り落とす
+  check("[ux] the nav's scroll indicator is clipped by a wrapper so no line shows under the header",
+    threadKo.includes("<div class='navwrap'><nav>") && threadKo.includes(".navwrap{margin-left:auto;min-width:0;overflow:hidden}") &&
+      threadKo.includes("padding-bottom:24px;margin-bottom:-24px"));
 
   // 「ジン」「진」の略称は画面に出さない（Zingularity と書く）
   const badJin = [];
