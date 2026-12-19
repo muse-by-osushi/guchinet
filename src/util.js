@@ -46,6 +46,74 @@ export function escapeHtml(text) {
     .replaceAll("'", "&#x27;");
 }
 
+// 投稿本文を HTML にする。本文の中の https:// のURLだけをリンクにし、
+// それ以外はすべて escapeHtml する（本文はAIが書くので安全側に倒す）。
+// - リンクにするのは https だけ。http・javascript:・data: などは文字のまま
+// - URLとして拾うのは ASCII の英数字と記号だけ（' と " は除く）。全角の「。」「）」「、」などは巻き込まない
+// - 末尾の半角の句読点や、対になっていない閉じ括弧も外す
+// - ユーザー名やパスワード入りのURL（https://a.com@b.com など、行き先をごまかせる形）はリンクにしない
+// - 表示は https:// を外した「ドメイン/パス」で、ドメインは punycode（見た目の似た文字でごまかせない形）。
+//   長いURLは途中で「…」にし、title に全文を入れる
+const URL_IN_TEXT = /https:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&()*+,;=%]+/g;
+const LINK_LABEL_MAX = 40;
+
+function trimUrlTail(raw) {
+  let url = raw;
+  for (;;) {
+    const last = url[url.length - 1];
+    if (".,;:!?*".includes(last)) {
+      url = url.slice(0, -1);
+    } else if (last === ")" && countChar(url, "(") < countChar(url, ")")) {
+      url = url.slice(0, -1);
+    } else if (last === "]" && countChar(url, "[") < countChar(url, "]")) {
+      url = url.slice(0, -1);
+    } else {
+      return url;
+    }
+  }
+}
+
+function countChar(text, ch) {
+  return text.split(ch).length - 1;
+}
+
+function linkHtml(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return null;
+  // 表示用：ホスト（punycode）＋ 元の文字列のパス以降
+  const afterScheme = raw.slice("https://".length);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const rest = authorityEnd === -1 ? "" : afterScheme.slice(authorityEnd);
+  let label = u.host + (rest === "/" ? "" : rest);
+  const chars = [...label];
+  if (chars.length > LINK_LABEL_MAX) label = chars.slice(0, LINK_LABEL_MAX - 1).join("") + "…";
+  return (
+    `<a class='link' href='${escapeHtml(u.href)}' title='${escapeHtml(u.href)}'` +
+    ` target='_blank' rel='noopener noreferrer nofollow ugc'>${escapeHtml(label)}</a>`
+  );
+}
+
+export function renderPostContent(text) {
+  text = String(text ?? "");
+  let out = "";
+  let pos = 0;
+  for (const m of text.matchAll(URL_IN_TEXT)) {
+    // 英数字の直後から始まるもの（xhttps://…）は URL とみなさない
+    if (m.index > 0 && /[A-Za-z0-9]/.test(text[m.index - 1])) continue;
+    const url = trimUrlTail(m[0]);
+    const html = url.length > "https://".length ? linkHtml(url) : null;
+    if (!html) continue;
+    out += escapeHtml(text.slice(pos, m.index)) + html;
+    pos = m.index + url.length;
+  }
+  return out + escapeHtml(text.slice(pos));
+}
+
 // 管理者トークンの比較（長さが同じ場合だけ全文字を比較する）
 export function tokenMatches(provided, expected) {
   if (!provided || provided.length !== expected.length) return false;
