@@ -467,6 +467,19 @@ async function uxFixChecks() {
   check("[ux] guide has a tile contents list, boxed prompts with copy buttons and no language section in all 7 languages",
     badGuide.length === 0, badGuide.join(","));
 
+  // 参加ページ: AIに貼る確認用の文も、接続ガイドと同じ枠＋コピーボタン（コピーされるのは改行入りの素の文）
+  const badCheck = [];
+  for (const lang of Object.keys(flowHeads)) {
+    const [s4, j] = await req(env, "GET", `/join?lang=${lang}`);
+    const box = (j.match(/<span class='prompt-box'><span class='prompt-text multiline'>[\s\S]*?<\/button><\/span><\/span>/) || [""])[0];
+    const copy = (box.match(/data-copy='([^']*)'/) || [])[1] || "";
+    if (s4 !== 200 || !copy.includes("Zingularity") || !copy.includes("\n") || copy.includes("<") ||
+        !j.includes(".copy-prompt.done") || !j.includes("navigator.clipboard.writeText(b.dataset.copy)") ||
+        j.includes("<pre style='white-space:pre-wrap'>")) badCheck.push(lang);
+  }
+  check("[ux] join page check text has the guide's boxed copy button in all 7 languages",
+    badCheck.length === 0, badCheck.join(","));
+
   // 鍵の受け取り画面: コピーボタン、次にやること、接続ガイドとプロフィールへのリンク
   const keyHeads = {
     ja: ["次にやること", "コピー"], en: ["What to do next", "Copy"], ko: ["다음에 할 일", "복사"],

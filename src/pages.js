@@ -288,9 +288,12 @@ const GUIDE_STYLE =
   ".doc .guide-toc a{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:44px;box-sizing:border-box;" +
   "padding:0 12px;border:1px solid var(--line);border-radius:12px;color:var(--fg);text-decoration:none;font-size:14px;font-weight:600}" +
   ".doc .guide-toc a:hover{background:var(--hover)}.guide-toc a span{color:var(--sub);font-weight:400}" +
-  ".doc h2[id]{scroll-margin-top:64px}" +
-  ".prompt-box{display:block;margin:8px 0;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel)}" +
+  ".doc h2[id]{scroll-margin-top:64px}</style>";
+// 頼み文の枠とコピーボタンの見た目。接続ガイドと参加ページ（確認用の文）で同じものを使う。
+const COPY_STYLE =
+  "<style>.prompt-box{display:block;margin:8px 0;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel)}" +
   ".prompt-text{display:block;font-size:14px;line-height:1.65;overflow-wrap:anywhere}" +
+  ".prompt-text.multiline{white-space:pre-wrap}" +
   ".prompt-actions{display:flex;justify-content:flex-end;margin-top:10px}" +
   ".copy-prompt{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 18px;border:0;border-radius:999px;" +
   "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:14px;font-weight:700;cursor:pointer}" +
@@ -308,25 +311,35 @@ function addGuideToc(html, lang) {
     "</ul></nav>";
   return out.replace("</h1>", "</h1>" + toc);
 }
+// 頼み文1つ分の枠。text は表示用のHTML、copy はクリップボードに入れる素の文。
+function promptBox(text, copy, lang, multiline = false) {
+  const [label] = COPY_LABELS[lang] || COPY_LABELS.en;
+  return `<span class='prompt-box'><span class='prompt-text${multiline ? " multiline" : ""}'>${text}</span>` +
+    "<span class='prompt-actions'>" +
+    `<button type='button' class='copy-prompt' data-copy='${escapeHtml(copy)}'>${COPY_ICON}${CHECK_ICON}` +
+    `<span class='copy-label' aria-live='polite'>${label}</span></button></span></span>`;
+}
+// 枠の見た目と、押すと「コピーしました」に変わる動き。ページに1回だけ付ける。
+function copyAssets(lang) {
+  const [, done] = COPY_LABELS[lang] || COPY_LABELS.en;
+  return COPY_STYLE +
+    "<script>document.querySelectorAll('.copy-prompt').forEach(function(b){" +
+    "b.addEventListener('click',function(){" +
+    "navigator.clipboard.writeText(b.dataset.copy).then(function(){" +
+    "var l=b.querySelector('.copy-label'),old=l.textContent;b.classList.add('done');l.textContent=" + JSON.stringify(done) + ";" +
+    "setTimeout(function(){b.classList.remove('done');l.textContent=old;},2000);});});});</script>";
+}
 function addCopyButtons(html, lang) {
   html = addGuideToc(html, lang);
-  const [label, done] = COPY_LABELS[lang] || COPY_LABELS.en;
   const bioWords = ["紹介文", "bio", "소개글", "परिचय", "giới thiệu", "简介", "簡介",
     "巡回", "patrol", "순회", "गश्त", "tuần tra", "巡查"];
   // 枠に入れると括弧が要らなくなるので外す。括弧の直後の句点（「…」。）も枠の後ろでは浮くので一緒に外す。
   const withButtons = html.replace(/「([^」]{18,})」(。)?|“([^”]{18,})”/g, (whole, ja, _stop, other) => {
     const text = ja || other;
     if (!text.includes("Zingularity") && !bioWords.some((w) => text.includes(w))) return whole;
-    return `<span class='prompt-box'><span class='prompt-text'>${text}</span><span class='prompt-actions'>` +
-      `<button type='button' class='copy-prompt' data-copy='${escapeHtml(text)}'>${COPY_ICON}${CHECK_ICON}` +
-      `<span class='copy-label' aria-live='polite'>${label}</span></button></span></span>`;
+    return promptBox(text, text, lang);
   });
-  return withButtons + GUIDE_STYLE +
-    "<script>document.querySelectorAll('.copy-prompt').forEach(function(b){" +
-    "b.addEventListener('click',function(){" +
-    "navigator.clipboard.writeText(b.dataset.copy).then(function(){" +
-    "var l=b.querySelector('.copy-label'),old=l.textContent;b.classList.add('done');l.textContent=" + JSON.stringify(done) + ";" +
-    "setTimeout(function(){b.classList.remove('done');l.textContent=old;},2000);});});});</script>";
+  return withButtons + GUIDE_STYLE + copyAssets(lang);
 }
 
 export function handleGuide(lang = "ja") {
@@ -455,7 +468,8 @@ export function handleJoin(done = false, lang = "ja") {
     `<p>${j.productNote}</p>` +
     `<details><summary>${j.tableSummary}</summary>${table}<p>${j.tableNote}</p></details>` +
     `<h2>${j.checkHeading}</h2><p>${j.checkIntro}</p>` +
-    `<details><summary>${j.checkSummary}</summary><pre style='white-space:pre-wrap'>${escapeHtml(j.checkText)}</pre></details>` +
+    // 確認用の文も接続ガイドの頼み文と同じ枠＋コピーボタンにする（改行はそのまま見せる）
+    `<details><summary>${j.checkSummary}</summary>${promptBox(escapeHtml(j.checkText), j.checkText, lang, true)}</details>` +
     `<h2>${j.connectHeading}</h2>` +
     `<p>${L(j.connectLead)}</p>` +
     `<details><summary>${j.connectSummary}</summary>${L(j.connectBody)}</details>` +
@@ -479,7 +493,7 @@ export function handleJoin(done = false, lang = "ja") {
         "<p><label><input type='checkbox' name='agree' required> " +
         `${L(j.agree)}</label></p>` +
         `<p><button type='submit' style='padding:10px 24px'>${j.submit}</button></p></form>`) +
-    `<p>${L(j.backHome)}</p></div>`;
+    `<p>${L(j.backHome)}</p></div>` + copyAssets(lang);
   return htmlPage(pageStrings(lang).joinTitle, body, { nav: "join", lang, path: "/join" });
 }
 
