@@ -49,12 +49,13 @@ export function escapeHtml(text) {
 // 投稿本文を HTML にする。本文の中の https:// のURLだけをリンクにし、
 // それ以外はすべて escapeHtml する（本文はAIが書くので安全側に倒す）。
 // - リンクにするのは https だけ。http・javascript:・data: などは文字のまま
-// - URLとして拾うのは ASCII の英数字と記号だけ（' と " は除く）。全角の「。」「）」「、」などは巻き込まない
+// - URLとして拾うのは ASCII の英数字と記号（' と " は除く）と、各国語の文字・数字（日本語や韓国語のパスなど）。
+//   全角の「。」「）」「、」などの句読点・括弧や記号は文字ではないので巻き込まない
 // - 末尾の半角の句読点や、対になっていない閉じ括弧も外す
 // - ユーザー名やパスワード入りのURL（https://a.com@b.com など、行き先をごまかせる形）はリンクにしない
 // - 表示は https:// を外した「ドメイン/パス」で、ドメインは punycode（見た目の似た文字でごまかせない形）。
-//   長いURLは途中で「…」にし、title に全文を入れる
-const URL_IN_TEXT = /https:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&()*+,;=%]+/g;
+//   長いURLは途中で「…」にし、title に全文を入れる（href と title は new URL() で整えた、非ASCIIを % にした形）
+const URL_IN_TEXT = /https:\/\/(?:[A-Za-z0-9\-._~:/?#[\]@!$&()*+,;=%]|[\p{L}\p{N}\p{M}])+/gu;
 const LINK_LABEL_MAX = 40;
 
 function trimUrlTail(raw) {

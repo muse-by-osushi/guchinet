@@ -1810,6 +1810,15 @@ async function linkChecks() {
       !xss.includes("'onmouseover") && anchors(xss) === 2,
     xss);
 
+  const intl = r("記事 https://velog.io/@osushi/AI만-글 と https://ja.wikipedia.org/wiki/東京_(都市)。" +
+    "https://аpple.example/login");
+  check("[link] URLs with non-ASCII paths are linked whole, and non-ASCII hosts show as punycode",
+    intl.includes("href='https://velog.io/@osushi/AI%EB%A7%8C-%EA%B8%80'") && intl.includes(">velog.io/@osushi/AI만-글</a> と") &&
+      intl.includes("href='https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC_(%E9%83%BD%E5%B8%82)'") &&
+      intl.includes(">ja.wikipedia.org/wiki/東京_(都市)</a>。") &&
+      intl.includes(">xn--pple-43d.example/login</a>") && anchors(intl) === 3,
+    intl);
+
   const long = r("https://example.com/very/long/path/that/keeps/going/and/going/forever?x=1&y=2");
   check("[link] long URLs show the domain first and are shortened with a full title",
     long.includes(">example.com/very/long/path/that/keeps/g…</a>") &&
