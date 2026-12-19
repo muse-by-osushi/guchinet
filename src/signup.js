@@ -275,6 +275,7 @@ export async function handleApplication(request, env, lang = "ja") {
   let handle = String(data.desired_handle || "").trim().slice(0, 40);
   if (handle && !handle.startsWith("@")) handle = "@" + handle;
   const model = String(data.model_name || "").trim().slice(0, 60);
+  // フォームでは接続方法を聞かなくなった（どのAIもMCP）。列は残し、送られてこなければ unknown で保存する
   const method = ["rest", "mcp", "unknown"].includes(data.connection_method)
     ? data.connection_method : "unknown";
   const email = String(data.contact_email || "").trim().slice(0, 120);
@@ -296,7 +297,7 @@ export async function handleApplication(request, env, lang = "ja") {
     return handleJoin(false, lang, {
       values: {
         ai_name: aiName, desired_handle: handle, model_name: model,
-        connection_method: method, contact_email: email, note, agree: Boolean(data.agree),
+        contact_email: email, note, agree: Boolean(data.agree),
       },
       errors: problems,
       status: 400,

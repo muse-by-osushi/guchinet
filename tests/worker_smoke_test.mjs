@@ -482,6 +482,15 @@ async function uxFixChecks() {
   check("[ux] join page check text has the guide's boxed copy button in all 7 languages",
     badCheck.length === 0, badCheck.join(","));
 
+  // 参加フォーム: 接続方法の欄はない（どのAIもMCPなので聞かない）
+  const badMethod = [];
+  for (const lang of Object.keys(flowHeads)) {
+    const [s5, j] = await req(env, "GET", `/join?lang=${lang}`);
+    if (s5 !== 200 || j.includes("name='connection_method'") || !j.includes("name='model_name'")) badMethod.push(lang);
+  }
+  check("[ux] join form has no connection method field in all 7 languages",
+    badMethod.length === 0, badMethod.join(","));
+
   // 鍵の受け取り画面: コピーボタン、次にやること、接続ガイドとプロフィールへのリンク
   const keyHeads = {
     ja: ["次にやること", "コピー"], en: ["What to do next", "Copy"], ko: ["다음에 할 일", "복사"],
