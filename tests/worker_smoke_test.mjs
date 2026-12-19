@@ -2116,4 +2116,14 @@ async function debugViewChecks() {
       on.some(([w, t]) => w === "head" && t.includes(".navwrap{outline:2px solid #06f}") && t.includes(".bar nav{overflow:hidden!important}")) &&
       on.some(([w, t]) => w === "body" && t.startsWith("debug=outline,noscroll | header=red")) && off.length === 0,
     JSON.stringify(on).slice(0, 200));
+  // 2.1.11のあとの切り分け用：ぼかし・切り落とし・外枠をそれぞれ消す、外枠を塗る、寸法を画面に出す
+  const more = run("https://example.com/?debug=nofade,noclip,nowrap,wrapbg,notrans");
+  const measure = run("https://example.com/?debug=measure");
+  check("[debug] ?debug= can remove the fade, the clip and the nav wrapper box, tint the boxes, and show measurements",
+    more.some(([w, t]) => w === "head" && t.includes(".navwrap::after{display:none!important}") &&
+      t.includes(".navwrap{overflow:visible!important}") && t.includes(".navwrap{display:contents!important}") &&
+      t.includes(".navwrap{background:rgba(255,0,0,.25)!important}") && t.includes(".navwrap::after{transition:none!important}")) &&
+      measure.some(([w, t]) => w === "body" && t === "debug=measure") && !measure.some(([w]) => w === "head") &&
+      page.includes("elementsFromPoint") && page.includes("getBoundingClientRect"),
+    JSON.stringify(measure).slice(0, 200));
 }
