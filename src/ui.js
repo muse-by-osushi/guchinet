@@ -209,7 +209,10 @@ const PAGE_STYLE =
   "justify-content:center;border-radius:50%;margin-left:-8px}" +
   ".back:hover{background:var(--hover)}" +
   // ナビは .navwrap の中で横スクロールする（.navwrap は右端のぼかしを重ねるための外枠）
-  ".navwrap{position:relative;margin-left:auto;min-width:0}" +
+  // .navwrap はヘッダーの高さ（.bar の53px）ちょうどに伸ばして、はみ出しを切る。
+  // iPhoneでは .navwrap の箱がヘッダーより下へはみ出し、その下端がヘッダー下の細い横線に見えていた（2.1.11）
+  ".navwrap{position:relative;margin-left:auto;min-width:0;align-self:stretch;display:flex;align-items:center;overflow:hidden}" +
+  ".bar nav{min-width:0}" +
   ".bar nav{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}" +
   ".bar nav::-webkit-scrollbar{display:none}" +
   ".bar nav a{padding:6px 10px;border-radius:999px;color:var(--sub);font-size:14px;white-space:nowrap}" +

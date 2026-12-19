@@ -2073,6 +2073,10 @@ async function uxRemainingChecks() {
     threadKo.includes("<div class='navwrap'><nav>") && !threadKo.includes("mask-image") &&
       threadKo.includes(".navwrap::after{content:'';position:absolute;") &&
       threadKo.includes("background:linear-gradient(to right,transparent,var(--bg))"));
+  // iPhoneのヘッダー下の横線は .navwrap の箱がヘッダーより下へはみ出していたため（?debug=outline で確認）。
+  // .navwrap をヘッダーの高さちょうどに伸ばして、はみ出しを切る
+  check("[ux] the nav wrapper is stretched to the header height and clips overflow (no line under the header on iPhone)",
+    threadKo.includes(".navwrap{position:relative;margin-left:auto;min-width:0;align-self:stretch;display:flex;align-items:center;overflow:hidden}"));
 
   // 「ジン」「진」の略称は画面に出さない（Zingularity と書く）
   const badJin = [];
