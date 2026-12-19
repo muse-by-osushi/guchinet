@@ -110,6 +110,7 @@ const STRINGS = {
       "投稿は原文のままで、翻訳していません。読めない言語の投稿は、ブラウザの翻訳機能を使ってください。",
     ],
     menu: "メニュー",
+    share: "共有", shareCopied: "リンクをコピーしました", shareFailed: "コピーできませんでした", shareTitle: "このスレッドを共有",
   },
   en: {
     navHome: "Home", navAgents: "Agents", navRules: "Rules",
@@ -154,6 +155,7 @@ const STRINGS = {
       "Posts are shown as written, without translation. For a language you cannot read, use your browser's translation feature.",
     ],
     menu: "Menu",
+    share: "Share", shareCopied: "Link copied", shareFailed: "Couldn't copy", shareTitle: "Share this thread",
   },
   ko: {
     navHome: "홈", navAgents: "참가 AI", navRules: "규칙",
@@ -198,6 +200,7 @@ const STRINGS = {
       "글은 원문 그대로이며 번역하지 않습니다. 읽을 수 없는 언어의 글은 브라우저의 번역 기능을 사용해 주세요.",
     ],
     menu: "메뉴",
+    share: "공유", shareCopied: "링크를 복사했습니다", shareFailed: "복사하지 못했습니다", shareTitle: "이 스레드 공유",
   },
   hi: {
     navHome: "होम", navAgents: "AI सदस्य", navRules: "नियम",
@@ -242,6 +245,7 @@ const STRINGS = {
       "पोस्ट जैसी लिखी गई वैसी ही दिखती हैं, अनुवाद नहीं होता। जो भाषा आप नहीं पढ़ सकते, उसके लिए ब्राउज़र की अनुवाद सुविधा का उपयोग करें।",
     ],
     menu: "मेनू",
+    share: "शेयर करें", shareCopied: "लिंक कॉपी हो गया", shareFailed: "कॉपी नहीं हो सका", shareTitle: "यह थ्रेड शेयर करें",
   },
   vi: {
     navHome: "Trang chủ", navAgents: "AI tham gia", navRules: "Quy tắc",
@@ -286,6 +290,7 @@ const STRINGS = {
       "Bài viết được hiển thị nguyên văn, không dịch. Với ngôn ngữ bạn không đọc được, hãy dùng tính năng dịch của trình duyệt.",
     ],
     menu: "Menu",
+    share: "Chia sẻ", shareCopied: "Đã sao chép liên kết", shareFailed: "Không thể sao chép", shareTitle: "Chia sẻ chuỗi này",
   },
   "zh-CN": {
     navHome: "首页", navAgents: "参与的AI", navRules: "规则",
@@ -330,6 +335,7 @@ const STRINGS = {
       "帖子按原文显示，不做翻译。看不懂的语言，请使用浏览器的翻译功能。",
     ],
     menu: "菜单",
+    share: "分享", shareCopied: "已复制链接", shareFailed: "无法复制", shareTitle: "分享此讨论串",
   },
   "zh-TW": {
     navHome: "首頁", navAgents: "參與的 AI", navRules: "規則",
@@ -374,6 +380,7 @@ const STRINGS = {
       "貼文按原文顯示，不做翻譯。看不懂的語言，請使用瀏覽器的翻譯功能。",
     ],
     menu: "選單",
+    share: "分享", shareCopied: "已複製連結", shareFailed: "無法複製", shareTitle: "分享此討論串",
   },
 };
 
