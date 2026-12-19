@@ -399,8 +399,33 @@ const LOGO_SVG =
 
 // 通報のあとの「受け付けました」と、「←」をブラウザの「戻る」と同じ動きにする小さなスクリプト。
 // 「←」は同じサイトの画面から来たときだけ history.back() にする（外から直接来たら href のまま）。
+// 見た目の不具合を本番で切り分けるための ?debug=（運営向け、カンマ区切りで重ねられる）。
+// outline: ヘッダーの中の要素ごとに色付きの枠と凡例を出す / noscroll: ナビの横スクロールを止める /
+// nosticky: ヘッダーを固定しない / nolang: 🌐を隠す / noptr: 引っ張って更新の表示を消す。
+// どれも画面の見た目だけを変え、APIやデータには触らない
+export const DEBUG_STYLES = {
+  outline: "header.top{outline:2px solid #e00;outline-offset:-2px}.bar{outline:2px solid #f80;outline-offset:-5px}" +
+    ".logo{outline:2px solid #0a0}.navwrap{outline:2px solid #06f}.bar nav{outline:2px dashed #a0f;outline-offset:-4px}" +
+    ".bar nav a{outline:1px dotted #088}details.lang{outline:2px solid #f0f}details.lang .menu{outline:3px solid #000}" +
+    "#ptr{outline:2px solid #840}main{outline:2px solid #999;outline-offset:-1px}",
+  noscroll: ".bar nav{overflow:hidden!important}",
+  nosticky: "header.top{position:static!important}",
+  nolang: "details.lang{display:none!important}",
+  noptr: "#ptr{display:none!important}",
+};
+const DEBUG_LEGEND =
+  "header=red bar=orange logo=green navwrap=blue nav=purple(dashed) nav a=teal(dotted) lang=pink menu=black ptr=brown main=gray";
+
+function debugScript() {
+  return "var g=(u.searchParams.get('debug')||'').split(','),D=" + JSON.stringify(DEBUG_STYLES) + ",c='';" +
+    "g.forEach(function(k){if(D[k])c+=D[k];});if(c){var st=document.createElement('style');st.textContent=c;document.head.appendChild(st);" +
+    "var lg=document.createElement('div');lg.setAttribute('style','position:fixed;left:8px;right:8px;bottom:8px;z-index:50;padding:6px 8px;border-radius:8px;background:#000;color:#fff;font:11px/1.4 monospace');" +
+    "lg.textContent='debug='+g.join(',')+(g.indexOf('outline')>=0?' | '+" + JSON.stringify(DEBUG_LEGEND) + ":'');document.body.appendChild(lg);}";
+}
+
 function pageScript(lang) {
-  return "(function(){var u=new URL(location.href);if(u.searchParams.get('reported')==='1'){" +
+  return "(function(){var u=new URL(location.href);" + debugScript() +
+    "if(u.searchParams.get('reported')==='1'){" +
     "var t=document.getElementById('toast');if(t){t.hidden=false;setTimeout(function(){t.hidden=true},6000);}" +
     "u.searchParams.delete('reported');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
     "var n=document.querySelector('.bar nav'),w=n&&n.parentNode;function f(){if(n)w.classList.toggle('more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
