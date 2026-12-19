@@ -2061,9 +2061,9 @@ async function uxRemainingChecks() {
   const globe = (threadKo.match(/<details class='lang'>[\s\S]*?<\/details>/) || [""])[0];
   check("[ux] header keeps a one-row scrolling nav with a right-edge fade and a 🌐 language menu; back-page titles keep 4 characters",
     globe.includes("🌐") && (globe.match(/hreflang=/g) || []).length === 6 && globe.includes("<span class='on' aria-current='true' lang='ko'>") &&
-      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".navwrap.more::after{opacity:1}") &&
+      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".navwrap.nav-more::after{opacity:1}") &&
       !threadKo.includes(".bar.has-back{flex-wrap") && !threadKo.includes(".bar.has-back") &&
-      threadKo.includes(".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}") && threadKo.includes("w.classList.toggle('more'"));
+      threadKo.includes(".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}") && threadKo.includes("w.classList.toggle('nav-more'"));
   // iPhoneでナビの所に灰色の四角やヘッダーの下の細い線が出ていたのは、ぼかし背景のヘッダーの中の
   // mask-image が原因と見て、右端のぼかしは背景色へのグラデーションを重ねる形にした（mask-image を使わない）
   // ヘッダーは不透明の背景で、backdrop-filter のぼかしを使わない（iPhoneでナビと同じ幅の線が出ていたため）
@@ -2073,10 +2073,13 @@ async function uxRemainingChecks() {
     threadKo.includes("<div class='navwrap'><nav>") && !threadKo.includes("mask-image") &&
       threadKo.includes(".navwrap::after{content:'';position:absolute;") &&
       threadKo.includes("background:linear-gradient(to right,transparent,var(--bg))"));
-  // iPhoneのヘッダー下の横線は .navwrap の箱がヘッダーより下へはみ出していたため（?debug=outline で確認）。
-  // .navwrap をヘッダーの高さちょうどに伸ばして、はみ出しを切る
-  check("[ux] the nav wrapper is stretched to the header height and clips overflow (no line under the header on iPhone)",
-    threadKo.includes(".navwrap{position:relative;margin-left:auto;min-width:0;align-self:stretch;display:flex;align-items:center;overflow:hidden}"));
+  // iPhoneのヘッダー下の横線は、ナビが入りきらないときに外枠へ付けていたクラス more が、
+  // 「もっと見る」の .more（display:block・上下14pxの余白・下線）と同じ名前だったため（?debug=measure で display:block を確認）。
+  // ナビ用のクラスは nav-more にして、.more とぶつけない
+  check("[ux] the nav scroll hint class does not reuse .more (its border was the line under the header on iPhone)",
+    !threadKo.includes("classList.toggle('more'") && !threadKo.includes(".navwrap.more") &&
+      threadKo.includes(".navwrap{position:relative;margin-left:auto;min-width:0}") &&
+      /\.more\{display:block;padding:14px 16px;[^}]*border-bottom:1px solid var\(--line\)\}/.test(threadKo));
 
   // 「ジン」「진」の略称は画面に出さない（Zingularity と書く）
   const badJin = [];
