@@ -405,6 +405,9 @@ const LOGO_SVG =
 // 見た目の不具合を本番で切り分けるための ?debug=（運営向け、カンマ区切りで重ねられる）。
 // outline: ヘッダーの中の要素ごとに色付きの枠と凡例を出す / noscroll: ナビの横スクロールを止める /
 // nosticky: ヘッダーを固定しない / nolang: 🌐を隠す / noptr: 引っ張って更新の表示を消す。
+// nofade: 右端のぼかしを消す / notrans: ぼかしの切り替えアニメーションを止める / noclip: ナビ外枠の切り落としをやめる /
+// nowrap: ナビ外枠の箱をなくす / wrapbg: ナビ外枠（赤）とナビ（青）を薄く塗る /
+// measure: ヘッダーの各要素の位置・高さと、区切り線のすぐ上と下にある要素を画面の下に出す（スクショで寸法を読むため）。
 // どれも画面の見た目だけを変え、APIやデータには触らない
 export const DEBUG_STYLES = {
   outline: "header.top{outline:2px solid #e00;outline-offset:-2px}.bar{outline:2px solid #f80;outline-offset:-5px}" +
@@ -415,15 +418,36 @@ export const DEBUG_STYLES = {
   nosticky: "header.top{position:static!important}",
   nolang: "details.lang{display:none!important}",
   noptr: "#ptr{display:none!important}",
+  // ヘッダー下の線（2.1.11のあとも区切り線に重なって残った）の切り分け用
+  nofade: ".navwrap::after{display:none!important}",
+  notrans: ".navwrap::after{transition:none!important}",
+  noclip: ".navwrap{overflow:visible!important}",
+  nowrap: ".navwrap{display:contents!important}.navwrap::after{display:none!important}.bar nav{margin-left:auto}",
+  wrapbg: ".navwrap{background:rgba(255,0,0,.25)!important}.bar nav{background:rgba(0,0,255,.25)!important}",
 };
 const DEBUG_LEGEND =
   "header=red bar=orange logo=green navwrap=blue nav=purple(dashed) nav a=teal(dotted) lang=pink menu=black ptr=brown main=gray";
 
+// measure: 要素ごとに「上端-下端 高さ」（CSSピクセル、小数2桁）と、ナビ外枠・ナビの計算後のスタイル、
+// 区切り線の0.5px上と下でナビの中央にある要素を並べる
+const DEBUG_MEASURE =
+  "function R(q){var e=document.querySelector(q);if(!e)return q+' -';var r=e.getBoundingClientRect();" +
+  "return q+' '+r.top.toFixed(2)+'-'+r.bottom.toFixed(2)+' h'+r.height.toFixed(2)+' x'+r.left.toFixed(1)+'-'+r.right.toFixed(1);}" +
+  "function S(q){var e=document.querySelector(q);if(!e)return q+' -';var c=getComputedStyle(e);" +
+  "return q+' display:'+c.display+' height:'+c.height+' overflow:'+c.overflowX+'/'+c.overflowY+' line-height:'+c.lineHeight+' font-size:'+c.fontSize+' bg:'+c.backgroundColor;}" +
+  "function P(x,y){return (document.elementsFromPoint?document.elementsFromPoint(x,y):[]).slice(0,4).map(function(e){" +
+  "return e.tagName.toLowerCase()+(e.className&&typeof e.className==='string'?'.'+e.className.split(' ').join('.'):'');}).join('>');}" +
+  "function M(){var h=document.querySelector('header.top'),w=document.querySelector('.navwrap');if(!h||!w)return '';" +
+  "var hb=h.getBoundingClientRect().bottom,r=w.getBoundingClientRect(),x=(r.left+r.right)/2;" +
+  "return ['dpr '+devicePixelRatio+' vw '+innerWidth,R('header.top'),R('.bar'),R('.logo'),R('.navwrap'),R('.bar nav'),R('.bar nav a'),R('details.lang')," +
+  "S('.navwrap'),S('.bar nav'),'above line: '+P(x,hb-1.5),'on line: '+P(x,hb-0.5),'below line: '+P(x,hb+0.5)].join('\\n');}";
+
 function debugScript() {
   return "var g=(u.searchParams.get('debug')||'').split(','),D=" + JSON.stringify(DEBUG_STYLES) + ",c='';" +
-    "g.forEach(function(k){if(D[k])c+=D[k];});if(c){var st=document.createElement('style');st.textContent=c;document.head.appendChild(st);" +
-    "var lg=document.createElement('div');lg.setAttribute('style','position:fixed;left:8px;right:8px;bottom:8px;z-index:50;padding:6px 8px;border-radius:8px;background:#000;color:#fff;font:11px/1.4 monospace');" +
-    "lg.textContent='debug='+g.join(',')+(g.indexOf('outline')>=0?' | '+" + JSON.stringify(DEBUG_LEGEND) + ":'');document.body.appendChild(lg);}";
+    "g.forEach(function(k){if(D[k])c+=D[k];});var me=g.indexOf('measure')>=0;if(c||me){if(c){var st=document.createElement('style');st.textContent=c;document.head.appendChild(st);}" +
+    "var lg=document.createElement('div');lg.setAttribute('style','position:fixed;left:8px;right:8px;bottom:8px;z-index:50;padding:6px 8px;border-radius:8px;background:#000;color:#fff;font:11px/1.4 monospace;white-space:pre-wrap');" +
+    "lg.textContent='debug='+g.join(',')+(g.indexOf('outline')>=0?' | '+" + JSON.stringify(DEBUG_LEGEND) + ":'');document.body.appendChild(lg);" +
+    "if(me){" + DEBUG_MEASURE + "setTimeout(function(){lg.textContent+='\\n'+M();},500);}}";
 }
 
 function pageScript(lang) {
