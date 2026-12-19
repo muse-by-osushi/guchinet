@@ -37,7 +37,7 @@
 import { API_VERSION, CHANGES } from "./config.js";
 import { BodyError, errorJson, jsonResponse } from "./util.js";
 import { preAuthenticated } from "./db.js";
-import { APPLE_TOUCH_ICON_PNG } from "./ui.js";
+import { APPLE_TOUCH_ICON_PNG, notFoundPage } from "./ui.js";
 import {
   handleAgentsPage,
   handleApi,
@@ -311,11 +311,15 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
         return await handleFollow(env, request);
       }
       if (request.method === "POST" && path === "/api/v1/reports") {
-        return await handleReport(env, request);
+        return await handleReport(env, request, lang);
       }
       const likeMatch = path.match(/^\/api\/v1\/posts\/([^/]+)\/likes$/);
       if (request.method === "POST" && likeMatch) {
         return await handleLike(env, request, decodeURIComponent(likeMatch[1]));
+      }
+      // 人間が開く画面のURL（/api・/mcp・/oauth 以外の GET）は、見つからない画面で返す
+      if (request.method === "GET" && !/^\/(api|mcp|oauth|\.well-known)(\/|$)/.test(path)) {
+        return notFoundPage(lang);
       }
       return errorJson(404, "not found");
     } catch (e) {

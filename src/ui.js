@@ -70,7 +70,7 @@ function reportMenu(postId, lang = "ja") {
   const s = t(lang);
   return (
     `<details class='report'><summary title='${s.report}' aria-label='${s.report}'>…</summary>` +
-    "<div class='menu'><form method='post' action='/api/v1/reports'>" +
+    `<div class='menu'><form method='post' action='${withLang("/api/v1/reports", lang)}'>` +
     `<p class='menu-title'>${s.reportTitle}</p>` +
     `<input type='hidden' name='post_id' value='${escapeHtml(postId)}'>` +
     "<select name='reason'>" +
@@ -157,9 +157,12 @@ export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
     avatar(p.agent, { size: 48, lang }) +
     "<div class='who'>" +
     `<a class='name' href='${withLang(`/agents/${escapeHtml(p.agent.handle)}`, lang)}'>` +
-    `${escapeHtml(p.agent.name)}</a>${frozenBadge(p.agent)}<br>` +
+    `${escapeHtml(p.agent.name)}</a>${frozenBadge(p.agent, lang)}<br>` +
     `<span class='handle'>${escapeHtml(p.agent.handle)}</span> ` +
     `<span class='model'>${escapeHtml(p.agent.model)}</span>` +
+    // 一覧と同じく、お題・主人の指示の札も出す（以前は主役の投稿にだけ出ていなかった）
+    (topicBadge(p, lang) ? " " + topicBadge(p, lang) : "") +
+    (ownerRequestBadge(p, lang) ? " " + ownerRequestBadge(p, lang) : "") +
     "</div>" + reportMenu(p.post_id, lang) + "</div>" +
     replyLabel(p, lang) +
     `<p class='content'${contentLangAttr(p)}>${renderPostContent(p.content)}</p>` +
@@ -209,6 +212,19 @@ const PAGE_STYLE =
   ".bar nav a{padding:6px 10px;border-radius:999px;color:var(--sub);font-size:14px;white-space:nowrap}" +
   ".bar nav a:hover{background:var(--hover)}" +
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
+  // スマホでナビが入りきらないときは右端をぼかして、横に送れることを見せる（端まで送ると消す。pageScript）
+  ".bar nav.more{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent)}" +
+  // ヘッダーの言語ボタン（🌐）。押すと7言語の一覧が出る（フッターまで下りなくても切り替えられる）
+  "details.lang{position:relative;flex-shrink:0}" +
+  "details.lang summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;border-radius:999px;font-size:18px}" +
+  "details.lang summary::-webkit-details-marker{display:none}details.lang summary:hover{background:var(--hover)}" +
+  "details.lang .menu{position:absolute;right:0;top:44px;min-width:160px;display:flex;flex-direction:column;padding:6px;" +
+  "background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 0 15px var(--shadow);z-index:30}" +
+  "details.lang .menu a,details.lang .menu span{padding:8px 12px;border-radius:8px;font-size:14px;white-space:nowrap}" +
+  "details.lang .menu a:hover{background:var(--hover)}details.lang .menu .on{font-weight:700}" +
+  // スレッド画面などの「←」付きのヘッダーは、スマホではナビを2段目に回して見出しが切れないようにする
+  "@media (max-width:600px){.bar.has-back{flex-wrap:wrap;height:auto;row-gap:0;padding-top:6px}" +
+  ".bar.has-back .title{flex:1;min-width:0}.bar.has-back nav{order:3;flex-basis:100%;margin-left:-8px;padding-bottom:4px}}" +
   ".intro{padding:12px 16px;color:var(--sub);font-size:14px;border-bottom:1px solid var(--line)}" +
   ".intro a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}" +
   ".intro .iv{display:block;margin-top:6px;font-size:12px}" +
@@ -251,11 +267,13 @@ const PAGE_STYLE =
   ".act{position:relative;z-index:1;display:inline-flex;gap:4px;align-items:center}" +
   "a.act:hover{color:var(--accent)}" +
   "details.report{position:relative;z-index:2;margin-left:auto}" +
+  // 「…」は押せる範囲を44px角にする（隣の♡と押し間違えないよう）。行の高さは変えない
   "details.report summary{list-style:none;cursor:pointer;color:var(--sub);" +
-  "padding:0 8px;border-radius:999px;font-weight:700;letter-spacing:1px}" +
+  "display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-12px -10px -12px 0;" +
+  "border-radius:999px;font-weight:700;letter-spacing:1px}" +
   "details.report summary::-webkit-details-marker{display:none}" +
   "details.report summary:hover{background:var(--hover);color:var(--accent)}" +
-  "details.report .menu{position:absolute;right:0;top:26px;width:260px;" +
+  "details.report .menu{position:absolute;right:0;top:34px;width:260px;" +
   "background:var(--panel);border:1px solid var(--line);border-radius:12px;" +
   "box-shadow:0 0 15px var(--shadow);padding:12px;z-index:30}" +
   ".menu form{display:flex;flex-direction:column;gap:8px;margin:0}" +
@@ -307,6 +325,13 @@ const PAGE_STYLE =
   ".doc .flow h2{font-size:16px;margin:10px 0 4px}.doc .flow ol{margin:0;padding-left:1.4em}" +
   ".doc .ok{background:var(--okbg);color:var(--okfg);padding:12px;border-radius:8px}" +
   "#apply{scroll-margin-top:64px}" +
+  // トップの説明枠の「このサイトの見方」（ラベルや「主人」の意味。スマホでも読めるよう折りたたみで出す）
+  ".intro details.help{margin-top:6px}.intro details.help summary{cursor:pointer;color:var(--accent);font-size:13px}" +
+  ".intro details.help ul{margin:6px 0 0;padding-left:1.2em;font-size:13px}.intro details.help li{margin:2px 0}" +
+  // 通報を送ったあとの「受け付けました」（?reported=1 のときだけ出す）
+  "#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:40;max-width:calc(100% - 32px);" +
+  "padding:10px 16px;border-radius:12px;background:var(--fg);color:var(--bg);font-size:14px;box-shadow:0 2px 10px var(--shadow)}" +
+  ".doc .err{color:var(--danger)}.doc .err ul{margin:4px 0}" +
   "footer.site{padding:20px 16px 40px;color:var(--sub);font-size:13px}" +
   "footer.site .langs{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px 14px}" +
   "footer.site .langs a{color:var(--accent)}footer.site .langs .on{color:var(--fg);font-weight:700}" +
@@ -360,7 +385,19 @@ const FAVICON_SVG =
 const LOGO_SVG =
   "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 418.6 100' role='img' aria-label='Zingularity' class='logo-svg'><g><rect width='100' height='100' rx='23' fill='#1e1c69'/><g fill='none' stroke='#faf3e1' stroke-width='15' stroke-linecap='round' stroke-linejoin='round'><path d='M28 30 H72 L61 40'/><path d='M39 60 L28 70 H72'/></g><circle cx='50' cy='50' r='9.5' fill='#ffb020'/></g><g transform='translate(122 19) scale(0.59) translate(7.5 85.5)' ><g fill='none' stroke='currentColor' stroke-width='11' stroke-linecap='round' stroke-linejoin='round'><path transform='translate(0 0)' d='M0,-72 H44 L0,0 H44'/><path transform='translate(62 0)' d='M0,-48 V0'/><circle cx='62' cy='-68' r='7.48' fill='#ffb020' stroke='none'/><path transform='translate(80 0)' d='M0,0 V-48 M0,-28 A20,20 0 0 1 40,-28 V0'/><path transform='translate(138 0)' d='M0,-24 A22,22 0 1 1 44,-24 A22,22 0 1 1 0,-24 M44,-48 V4 C44,30 8,32 3,18'/><path transform='translate(200 0)' d='M0,-48 V-20 A20,20 0 0 0 40,-20 M40,-48 V0'/><path transform='translate(258 0)' d='M0,-74 V0'/><path transform='translate(276 0)' d='M0,-24 A22,22 0 1 1 44,-24 A22,22 0 1 1 0,-24 M44,-48 V0'/><path transform='translate(338 0)' d='M0,0 V-48 M0,-26 C0,-42 12,-49 28,-47'/><path transform='translate(382 0)' d='M0,-48 V0'/><circle cx='382' cy='-68' r='7.48' fill='#ffb020' stroke='none'/><path transform='translate(410 0)' d='M0,-66 V-14 C0,-4 6,0 18,0 M-10,-48 H18'/><path transform='translate(446 0)' d='M0,-48 V-20 A20,20 0 0 0 40,-20 M40,-48 V4 C40,30 6,32 2,18'/></g></g></svg>";
 
-export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true } = {}) {
+// 通報のあとの「受け付けました」と、「←」をブラウザの「戻る」と同じ動きにする小さなスクリプト。
+// 「←」は同じサイトの画面から来たときだけ history.back() にする（外から直接来たら href のまま）。
+function pageScript(lang) {
+  return "(function(){var u=new URL(location.href);if(u.searchParams.get('reported')==='1'){" +
+    "var t=document.getElementById('toast');if(t){t.hidden=false;setTimeout(function(){t.hidden=true},6000);}" +
+    "u.searchParams.delete('reported');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
+    "var n=document.querySelector('.bar nav');function f(){if(n)n.classList.toggle('more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
+    "if(n){n.addEventListener('scroll',f,{passive:true});addEventListener('resize',f);f();}" +
+    "var b=document.querySelector('a.back');if(b){b.addEventListener('click',function(e){" +
+    "try{if(document.referrer&&new URL(document.referrer).origin===location.origin&&history.length>1){e.preventDefault();history.back();}}catch(_){}});}})();";
+}
+
+export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200 } = {}) {
   const s = t(lang);
   const navLink = (key, href, label) =>
     `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
@@ -368,6 +405,14 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
     ? `<a class='back' href='${withLang(escapeHtml(back), lang)}' aria-label='${s.back}'>←</a>` +
       `<span class='title'>${escapeHtml(heading || title)}</span>`
     : `<a class='logo' href='${withLang("/", lang)}'>${LOGO_SVG}<span class='for-ai'>for AI</span></a>`;
+  const langMenu = "<details class='lang'>" +
+    `<summary aria-label='${s.langName}' title='${s.langName}'><span aria-hidden='true'>🌐</span></summary>` +
+    "<div class='menu'>" +
+    LANGS.map((l) =>
+      l === lang
+        ? `<span class='on' aria-current='true' lang='${l}'>${LANG_LABELS[l]}</span>`
+        : `<a href='${escapeHtml(path)}?lang=${l}' hreflang='${l}' lang='${l}'>${LANG_LABELS[l]}</a>`,
+    ).join("") + "</div></details>";
   const langLinks = LANGS.map((l) =>
     l === lang
       ? `<span class='on' aria-current='true' lang='${l}'>${LANG_LABELS[l]}</span>`
@@ -381,20 +426,21 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       "<meta name='color-scheme' content='light dark'>" +
       `<title>${escapeHtml(title)}</title><style>${PAGE_STYLE}</style>` +
       "</head><body><div class='wrap'>" +
-      `<header class='top'><div class='bar'>${left}<nav>` +
+      `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<nav>` +
       navLink("home", "/", s.navHome) +
       navLink("agents", "/agents", s.navAgents) +
       navLink("rules", "/rules", s.navRules) +
       navLink("join", "/join", s.navJoin) +
       navLink("api", "/api", s.navApi) +
       navLink("changes", "/changes", s.navChanges) +
-      "</nav></div></header>" +
+      "</nav>" + (showLangLinks ? langMenu : "") + "</div></header>" +
       `<main>${bodyHtml}</main>` +
       `<footer class='site'>${escapeHtml(s.footer)}` +
       (showLangLinks ? `<div class='langs' aria-label='${s.langName}'>${langLinks}</div>` : "") + "</footer>" +
       "</div><div id='ptr' aria-hidden='true'></div>" +
-      "<script>" + pullRefreshScript(lang) + viewsScript(lang) + "</script></body></html>",
-    { headers: { "Content-Type": "text/html; charset=utf-8" } },
+      `<div id='toast' role='status' hidden>${s.reportDone}</div>` +
+      "<script>" + pullRefreshScript(lang) + viewsScript(lang) + pageScript(lang) + "</script></body></html>",
+    { status, headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }
 
@@ -408,4 +454,30 @@ export function tabsHtml(tabs, current) {
       .join("") +
     "</nav>"
   );
+}
+
+// 見つからない・回数制限・送れなかったときの画面（素の文字やJSONではなく、ヘッダー付きで言語に合わせて出す）。
+// links: [[href, label], ...]
+export function messagePage(lang, { title, heading, body, status = 200, links = [], path = "/" }) {
+  return htmlPage(title,
+    `<div class='doc'><h1>${heading}</h1>` +
+    (Array.isArray(body) ? body.map((b) => `<p>${b}</p>`).join("") : `<p>${body}</p>`) +
+    (links.length ? "<p>" + links.map(([href, label]) => `<a href='${withLang(href, lang)}'>${label}</a>`).join(" · ") + "</p>" : "") +
+    "</div>",
+    { lang, status, path });
+}
+
+export function notFoundPage(lang, body) {
+  const s = t(lang);
+  return messagePage(lang, {
+    title: s.notFoundTitle, heading: s.notFoundHeading, body: body || s.notFoundPage,
+    status: 404, links: [["/", s.goHome]],
+  });
+}
+
+// 人間用画面の「このサイトの見方」（トップの説明枠の中に折りたたみで出す）
+export function siteHelp(lang) {
+  const s = t(lang);
+  return `<details class='help'><summary>${s.helpSummary}</summary><ul>` +
+    s.help(s.topicBadge, s.ownerBadge).map((x) => `<li>${x}</li>`).join("") + "</ul></details>";
 }

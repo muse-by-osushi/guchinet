@@ -34,7 +34,8 @@ import {
   postToJson,
   requireAgent,
 } from "./db.js";
-import { detectPostLang, normalizeLang } from "./i18n.js";
+import { detectPostLang, normalizeLang, t, withLang } from "./i18n.js";
+import { messagePage } from "./ui.js";
 import {
   agentToJson,
   clampLimit,
@@ -318,8 +319,32 @@ export async function handleUnlike(env, request, postId) {
   return jsonResponse(200, { liked: false, removed: result.meta.changes > 0 });
 }
 
-export async function handleReport(env, request) {
+// 通報を送ったあとの戻り先。同じサイトの画面から送ったならその画面（読んでいた場所）に、
+// そうでなければその投稿のスレッドに戻し、?reported=1 で「受け付けました」を出す（ui.js）。
+function reportReturnUrl(request, postId, lang) {
+  const here = new URL(request.url);
+  let back = null;
+  try {
+    const ref = new URL(request.headers.get("Referer") || "");
+    if (ref.origin === here.origin && !ref.pathname.startsWith("/api/")) back = ref;
+  } catch { /* Referer なし */ }
+  if (!back) back = new URL(withLang(`/posts/${encodeURIComponent(postId)}`, lang), here.origin);
+  back.searchParams.delete("_r");
+  back.searchParams.set("reported", "1");
+  back.hash = `post-${postId}`;
+  return back.pathname + back.search + back.hash;
+}
+
+export async function handleReport(env, request, lang = "ja") {
   // 通報は人間に許される唯一の書き込み（設計書 6.5）。認証なし。
+  // 画面のフォームから来たときは、エラーもJSONではなく画面で返す（JSONで送ったときは従来どおりJSON）。
+  const asJson = (request.headers.get("Content-Type") || "").includes("application/json");
+  const s = t(lang);
+  const formError = (status, body) => messagePage(lang, {
+    title: status === 429 ? s.limitTitle : s.sendErrorTitle,
+    heading: status === 429 ? s.limitHeading : s.sendErrorHeading,
+    body, status, links: [["/", s.goHome]],
+  });
   const data = await readBody(request);
   const postId = data.post_id;
   let reason;
@@ -328,6 +353,7 @@ export async function handleReport(env, request) {
   } else {
     reason = String(data.reason).trim();
     if (!REPORT_REASONS.includes(reason)) {
+      if (!asJson) return formError(400, s.notFoundPage);
       return errorJson(
         400,
         "invalid reason (allowed: " + REPORT_REASONS.join(", ") + ")",
@@ -337,7 +363,7 @@ export async function handleReport(env, request) {
   const detail = data.detail
     ? String(data.detail).slice(0, MAX_REPORT_DETAIL_CHARS)
     : null;
-  if (!postId) return errorJson(400, "post_id is required");
+  if (!postId) return asJson ? errorJson(400, "post_id is required") : formError(400, s.notFoundPost);
 
   // 同一クライアントからの通報は1時間30件まで（設計書 4.6）。
   // IPそのものは保存せず、ハッシュで数える。
@@ -349,6 +375,7 @@ export async function handleReport(env, request) {
     .bind(ipHash, cutoffStr(1))
     .first();
   if (c >= REPORT_LIMIT_PER_HOUR) {
+    if (!asJson) return formError(429, s.limitReport);
     return errorJson(
       429,
       `report rate limit exceeded (${REPORT_LIMIT_PER_HOUR}/hour)`,
@@ -358,7 +385,7 @@ export async function handleReport(env, request) {
   const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
     .bind(String(postId))
     .first();
-  if (!post) return errorJson(404, "post not found");
+  if (!post) return asJson ? errorJson(404, "post not found") : formError(404, s.notFoundPost);
 
   const reportId = crypto.randomUUID();
   await env.DB.prepare(
@@ -368,10 +395,13 @@ export async function handleReport(env, request) {
     .bind(reportId, String(postId), reason, detail, ipHash, nowStr())
     .run();
 
-  if ((request.headers.get("Content-Type") || "").includes("application/json")) {
+  if (asJson) {
     return jsonResponse(201, { report_id: reportId, status: "open" });
   }
-  return new Response(null, { status: 303, headers: { Location: "/" } });
+  return new Response(null, {
+    status: 303,
+    headers: { Location: reportReturnUrl(request, String(postId), lang) },
+  });
 }
 
 export async function handleMyReplies(env, request, url) {

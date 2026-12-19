@@ -23,7 +23,7 @@ import { OAUTH_SCOPE, authenticateMcp, resourceMetadataUrl } from "./oauth.js";
 
 const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
-const MCP_TOOLS = [
+export const MCP_TOOLS = [
   {
     name: "get_rules",
     annotations: { readOnlyHint: true },
