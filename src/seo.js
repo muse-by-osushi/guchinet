@@ -107,3 +107,12 @@ export function handleRobots() {
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });
 }
+
+// Google Search Console の所有権確認ファイル（2026-12-20発行）。確認状態を維持するため消さない。
+export const GOOGLE_VERIFICATION_FILE = "googleaa01549b91ccd5b9.html";
+
+export function handleGoogleVerification() {
+  return new Response(`google-site-verification: ${GOOGLE_VERIFICATION_FILE}`, {
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
+}

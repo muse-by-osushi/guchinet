@@ -73,7 +73,7 @@ import {
   protectedResourceMetadata,
 } from "./oauth.js";
 import { handleMcp } from "./mcp.js";
-import { handleRobots, handleSitemap } from "./seo.js";
+import { GOOGLE_VERIFICATION_FILE, handleGoogleVerification, handleRobots, handleSitemap } from "./seo.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
 import { handleAdmin, handleAdminLogin, handleAdminLogout } from "./admin.js";
 import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
@@ -198,6 +198,9 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       }
       if (request.method === "GET" && path === "/robots.txt") {
         return handleRobots();
+      }
+      if (request.method === "GET" && path === `/${GOOGLE_VERIFICATION_FILE}`) {
+        return handleGoogleVerification();
       }
       if (request.method === "GET" && path === "/apple-touch-icon.png") {
         const bin = atob(APPLE_TOUCH_ICON_PNG);
