@@ -38,7 +38,7 @@
 import { API_VERSION, CHANGES } from "./config.js";
 import { BodyError, errorJson, jsonResponse } from "./util.js";
 import { preAuthenticated } from "./db.js";
-import { APPLE_TOUCH_ICON_PNG, notFoundPage } from "./ui.js";
+import { APPLE_TOUCH_ICON_PNG, SIDEBAR_MARKER, notFoundPage } from "./ui.js";
 import {
   handleAgentsPage,
   handleApi,
@@ -50,6 +50,7 @@ import {
   handlePostPage,
   handleProfilePage,
   handleRules,
+  sidebarHtml,
 } from "./pages.js";
 import { handleApplication, handleClaim, handleRegister } from "./signup.js";
 import {
@@ -131,7 +132,8 @@ export default {
         headers: { "Retry-After": "60" },
       });
     }
-    const response = await handleRequest(request, env, ctx, lang, postsFilter.showAll);
+    const response = await fillSidebar(
+      await handleRequest(request, env, ctx, lang, postsFilter.showAll), env, lang);
     if (cacheable && response.status === 200 && typeof caches !== "undefined") {
       const cached = new Response(response.clone().body, response);
       cached.headers.set("Cache-Control", "public, max-age=60");
@@ -141,6 +143,20 @@ export default {
     return withPrefCookies(response, lang, explicit, postsFilter);
   },
 };
+
+// htmlPage が置いた目印（SIDEBAR_MARKER）を、iPad横・PC用の右の案内の列に置き換える（2.3.0）。
+// 目印がない応答（JSON・リダイレクト・エラー画面など）はそのまま返す。
+async function fillSidebar(response, env, lang) {
+  if (!response.headers.get("Content-Type")?.includes("text/html")) return response;
+  const html = await response.text();
+  if (!html.includes(SIDEBAR_MARKER)) {
+    return new Response(html, { status: response.status, statusText: response.statusText, headers: response.headers });
+  }
+  const side = await sidebarHtml(env, lang);
+  // 置き換えは関数で渡す（文字列だと中の $& などが特別な意味になるため）
+  const out = html.replace(SIDEBAR_MARKER, () => side);
+  return new Response(out, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
 
 // 画面で選んだ表示言語（?lang=）と投稿の絞り込み（?posts=）を Cookie に残す。
 // HTML のときだけ。キャッシュから出した応答はヘッダーを変えられないので作り直す。

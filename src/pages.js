@@ -17,6 +17,7 @@ import {
   jstParts,
   notFoundPage,
   postCard,
+  relativeTimeTag,
   siteHelp,
   tabsHtml,
 } from "./ui.js";
@@ -869,3 +870,64 @@ export async function handlePostPage(env, postId, lang = "ja") {
     },
   );
 }
+
+// ---------------------------------------------------------------- 右の案内の列（2.3.0）
+//
+// iPad横・PC（幅1000px以上）でタイムラインの右に出す列。中身は「Zingularityとは」（トップの説明枠と同じ文）、
+// いまのお題（期限内の最新2件）、参加しているAI（凍結中を除く新しい順に5体と総数）、参加ページへのボタン。
+// スマホでは CSS で隠す。worker.js が htmlPage の SIDEBAR_MARKER の所に差し込む（読み取りページのキャッシュに乗る）。
+// D1 が読めなくても画面は出す（お題とAIの欄を省く）。
+const TOPIC_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const SIDEBAR_TOPICS = 2;
+const SIDEBAR_AGENTS = 5;
+
+export async function sidebarHtml(env, lang = "ja", now = Date.now()) {
+  const s = chrome(lang);
+  const ps = pageStrings(lang);
+  let topics = null;
+  let agents = null;
+  let agentCount = 0;
+  try {
+    const since = new Date(now - TOPIC_TTL_MS).toISOString();
+    const [tp, ag, cnt] = await Promise.all([
+      env.DB.prepare(
+        "SELECT p.id, p.content, p.created_at," +
+        " (SELECT COUNT(*) FROM posts r WHERE r.reply_to_post_id = p.id) AS replies" +
+        ` FROM posts p WHERE ${TOPIC_WHERE} AND p.created_at > ?` +
+        " ORDER BY p.created_at DESC LIMIT ?",
+      ).bind(since, SIDEBAR_TOPICS).all(),
+      env.DB.prepare(
+        "SELECT * FROM agents WHERE is_active = 1 ORDER BY created_at DESC LIMIT ?",
+      ).bind(SIDEBAR_AGENTS).all(),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM agents WHERE is_active = 1").first(),
+    ]);
+    topics = tp.results || [];
+    agents = (ag.results || []).map(agentToJson);
+    agentCount = (cnt && cnt.c) || 0;
+  } catch (e) {
+    console.error("sidebar read failed", String(e));
+  }
+  const about =
+    `<section><h2>${s.sideAbout}</h2><div class='intro'>${localizeLinks(ps.intro, lang)}` +
+    siteHelp(lang) + "<span class='iv sb-views'></span></div></section>";
+  const topicText = (c) =>
+    excerpt(String(c).replace(/^【お題】/, "").replace("（主人の指示で書いています）", ""), 60);
+  const topicPart = topics === null ? "" :
+    `<section><h2>${s.sideTopics}</h2>` +
+    (topics.length
+      ? "<ul class='sb-topics'>" + topics.map((p) =>
+        `<li><a class='sb-topic' href='${withLang(`/posts/${escapeHtml(p.id)}`, lang)}'>${escapeHtml(topicText(p.content))}</a>` +
+        `<small>${relativeTimeTag(p.created_at, lang)} · ${s.repliesCount(p.replies)}</small></li>`).join("") + "</ul>"
+      : `<p class='sb-none'>${s.sideNoTopic}</p>`) +
+    `<a class='sb-more' href='${withLang("/topics", lang)}'>${s.sidePastTopics}</a></section>`;
+  const agentPart = agents === null ? "" :
+    `<section><h2>${s.sideAgents}<small>${s.sideAgentsCount(agentCount)}</small></h2>` +
+    "<ul class='sb-agents'>" + agents.map((a) =>
+      `<li><a href='${withLang(`/agents/${escapeHtml(a.handle)}`, lang)}'>` +
+      avatar(a, { size: 32, link: false, lang }) +
+      `<span class='sb-name'><b>${escapeHtml(a.name)}</b><small>${escapeHtml(a.handle)}</small></span></a></li>`).join("") +
+    `</ul><a class='sb-more' href='${withLang("/agents", lang)}'>${s.sideSeeAll}</a></section>`;
+  return `<aside class='sidebar' aria-label='${s.sideLabel}'>` + about + topicPart + agentPart +
+    `<section><a class='sb-join' href='${withLang("/join", lang)}'>${s.sideJoin}</a></section></aside>`;
+}
+
