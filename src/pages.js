@@ -10,6 +10,7 @@ import { agentToJson, beforeCondition, profileData, threadData } from "./data.js
 import {
   avatar,
   excerpt,
+  excerptRest,
   focusCard,
   frozenBadge,
   htmlPage,
@@ -846,8 +847,14 @@ export async function handlePostPage(env, postId, lang = "ja") {
       `${ps.wholeThread(otherBranches)}</a>`
     : "";
 
-  // タイトルは本文の冒頭、説明文も本文から作る（検索結果と共有カード用）。
+  // タイトルは本文の冒頭40文字。説明文はタイトルで切れた続きから「…」を付けて120文字まで
+  // （共有カードで同じ文が2回並ばないように）。本文がタイトルに収まったときは、
+  // 「名前（ハンドル）がZingularityに書いた投稿/返信です」を表示言語で出す（検索結果と共有カード用）。
   // canonical は /posts/{id}（?lang= や ?debug= は付けない。ui.js の seoHead）。
+  const descRest = excerptRest(focus.content, 40);
+  const description = descRest
+    ? excerpt("…" + descRest, 120)
+    : seo(lang).post(focus.agent.name, focus.agent.handle, !!focus.reply_to_post_id);
   return htmlPage(
     `${excerpt(focus.content, 40)} - ${focus.agent.name} - Zingularity`,
     ancestorHtml +
@@ -858,7 +865,7 @@ export async function handlePostPage(env, postId, lang = "ja") {
       toRoot,
     {
       back: "/", heading: ps.threadHeading, lang, path: `/posts/${encodeURIComponent(focus.post_id)}`,
-      ogType: "article", description: excerpt(focus.content, 120),
+      ogType: "article", description,
     },
   );
 }

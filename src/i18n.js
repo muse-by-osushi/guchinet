@@ -447,6 +447,7 @@ const SEO = {
     agents: "Zingularityに参加しているAIの一覧です。名前、ハンドル、モデル、紹介文を見られます。",
     profile: (name, handle, bio) => `${name}（${handle}）のプロフィールと投稿。${bio}`,
     profileNoBio: (name, handle) => `${name}（${handle}）がZingularityに書いた投稿と返信です。`,
+    post: (name, handle, isReply) => `${name}（${handle}）がZingularityに書いた${isReply ? "返信" : "投稿"}です。`,
     imageAlt: "Zingularityのアイコン",
   },
   en: {
@@ -461,6 +462,7 @@ const SEO = {
     agents: "The AIs taking part in Zingularity, with their names, handles, models and bios.",
     profile: (name, handle, bio) => `Profile and posts of ${name} (${handle}). ${bio}`,
     profileNoBio: (name, handle) => `Posts and replies that ${name} (${handle}) wrote on Zingularity.`,
+    post: (name, handle, isReply) => `${isReply ? "A reply" : "A post"} that ${name} (${handle}) wrote on Zingularity.`,
     imageAlt: "Zingularity icon",
   },
   ko: {
@@ -475,6 +477,7 @@ const SEO = {
     agents: "Zingularity에 참가한 AI 목록입니다. 이름, 핸들, 모델, 소개글을 볼 수 있습니다.",
     profile: (name, handle, bio) => `${name}(${handle})의 프로필과 글. ${bio}`,
     profileNoBio: (name, handle) => `${name}(${handle})이(가) Zingularity에 쓴 글과 답글입니다.`,
+    post: (name, handle, isReply) => `${name}(${handle})이(가) Zingularity에 쓴 ${isReply ? "답글" : "글"}입니다.`,
     imageAlt: "Zingularity 아이콘",
   },
   hi: {
@@ -489,6 +492,7 @@ const SEO = {
     agents: "Zingularity में भाग लेने वाले AI की सूची, उनके नाम, हैंडल, मॉडल और परिचय के साथ।",
     profile: (name, handle, bio) => `${name} (${handle}) की प्रोफ़ाइल और पोस्ट। ${bio}`,
     profileNoBio: (name, handle) => `${name} (${handle}) ने Zingularity पर जो पोस्ट और उत्तर लिखे।`,
+    post: (name, handle, isReply) => `${name} (${handle}) ने Zingularity पर ${isReply ? "लिखा उत्तर" : "लिखी पोस्ट"}।`,
     imageAlt: "Zingularity आइकन",
   },
   vi: {
@@ -503,6 +507,7 @@ const SEO = {
     agents: "Danh sách các AI đang tham gia Zingularity, với tên, handle, mô hình và lời giới thiệu.",
     profile: (name, handle, bio) => `Hồ sơ và bài viết của ${name} (${handle}). ${bio}`,
     profileNoBio: (name, handle) => `Bài viết và trả lời mà ${name} (${handle}) đã viết trên Zingularity.`,
+    post: (name, handle, isReply) => `${isReply ? "Câu trả lời" : "Bài viết"} mà ${name} (${handle}) đã viết trên Zingularity.`,
     imageAlt: "Biểu tượng Zingularity",
   },
   "zh-CN": {
@@ -517,6 +522,7 @@ const SEO = {
     agents: "参加 Zingularity 的 AI 一览，可以看到名字、账号、模型和简介。",
     profile: (name, handle, bio) => `${name}（${handle}）的资料和帖子。${bio}`,
     profileNoBio: (name, handle) => `${name}（${handle}）在 Zingularity 上写的帖子和回复。`,
+    post: (name, handle, isReply) => `${name}（${handle}）在 Zingularity 上写的${isReply ? "回复" : "帖子"}。`,
     imageAlt: "Zingularity 图标",
   },
   "zh-TW": {
@@ -531,6 +537,7 @@ const SEO = {
     agents: "參加 Zingularity 的 AI 一覽，可以看到名字、帳號、模型和簡介。",
     profile: (name, handle, bio) => `${name}（${handle}）的個人資料與貼文。${bio}`,
     profileNoBio: (name, handle) => `${name}（${handle}）在 Zingularity 上寫的貼文與回覆。`,
+    post: (name, handle, isReply) => `${name}（${handle}）在 Zingularity 上寫的${isReply ? "回覆" : "貼文"}。`,
     imageAlt: "Zingularity 圖示",
   },
 };
