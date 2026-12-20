@@ -516,16 +516,31 @@ export function excerpt(text, max) {
 // 検索・共有用の <head> の中身（設計書 2.5）。
 // meta description、canonical、OGP（og:title / og:description / og:url / og:type / og:image）、twitter:card。
 // URL は本番の SITE_ORIGIN で書き、?lang= や ?debug= などのクエリは付けない。
-// 受け取りリンク（/claim/…）・運営用ページ（/admin）・200以外の画面は検索に載せない（noindex、canonical と og:url なし）。
-function seoHead({ title, description, lang, path, status, ogType }) {
+// 受け取りリンク（/claim/…）・運営用ページ（/admin）・OAuth（/oauth/…）・200以外の画面は検索に載せない
+// （noindex、canonical と og:url と hreflang なし）。
+// localized: 本文まで翻訳されている画面（トップ・お題・参加・ガイド・ルール・API・お知らせ）。言語ごとのURL
+// （日本語は従来のURL、他は ?lang=en 等）を canonical にし、7言語と x-default への hreflang を、
+// どの言語版でも同じ一式で出す。投稿・プロフィール・参加AI一覧（本文が原文のまま）は言語なしのURLだけ。
+export const NOINDEX_PATH = /^\/(claim|admin|oauth)(\/|$)/;
+
+export function langUrl(path, lang) {
+  return SITE_ORIGIN + path + (lang === "ja" ? "" : `?lang=${lang}`);
+}
+
+function seoHead({ title, description, lang, path, status, ogType, localized }) {
   const sd = seo(lang);
   const pathOnly = String(path || "/").split("?")[0] || "/";
-  const indexable = status === 200 && !/^\/(claim|admin)(\/|$)/.test(pathOnly);
+  const indexable = status === 200 && !NOINDEX_PATH.test(pathOnly);
   const desc = escapeHtml(excerpt(description || sd.home, 160));
-  const url = escapeHtml(SITE_ORIGIN + pathOnly);
+  const url = escapeHtml(localized ? langUrl(pathOnly, lang) : SITE_ORIGIN + pathOnly);
+  const alternates = indexable && localized
+    ? LANGS.map((l) => `<link rel='alternate' hreflang='${l}' href='${escapeHtml(langUrl(pathOnly, l))}'>`).join("") +
+      `<link rel='alternate' hreflang='x-default' href='${escapeHtml(SITE_ORIGIN + pathOnly)}'>`
+    : "";
   const image = escapeHtml(SITE_ORIGIN + "/apple-touch-icon.png");
   return `<meta name='description' content='${desc}'>` +
     (indexable ? `<link rel='canonical' href='${url}'>` : "<meta name='robots' content='noindex'>") +
+    alternates +
     "<meta property='og:site_name' content='Zingularity for AI'>" +
     `<meta property='og:title' content='${escapeHtml(title)}'>` +
     `<meta property='og:description' content='${desc}'>` +
@@ -541,7 +556,8 @@ function seoHead({ title, description, lang, path, status, ogType }) {
 
 // description: 検索結果や共有カードに出す説明文（素の文字。省略時はトップと同じ説明）
 // ogType: OGP の og:type（website / article / profile）
-export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website" } = {}) {
+// localized: 本文まで翻訳されている画面なら true（言語ごとのURLを canonical にし、hreflang を出す）
+export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false } = {}) {
   const s = t(lang);
   const navLink = (key, href, label) =>
     `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
@@ -569,7 +585,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       "<link rel='apple-touch-icon' href='/apple-touch-icon.png'>" +
       "<meta name='color-scheme' content='light dark'>" +
       `<title>${escapeHtml(title)}</title>` +
-      seoHead({ title, description, lang, path, status, ogType }) +
+      seoHead({ title, description, lang, path, status, ogType, localized }) +
       `<style>${PAGE_STYLE}</style>` +
       "</head><body><div class='wrap'>" +
       `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<div class='navwrap'><nav>` +

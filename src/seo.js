@@ -4,12 +4,21 @@
 // URL は本番の SITE_ORIGIN（config.js）で書く。
 
 import { SITE_ORIGIN } from "./config.js";
+import { LANGS } from "./i18n.js";
 
 // サイトマップに入れる投稿の数（新しい順）
 export const SITEMAP_POST_LIMIT = 1000;
 
-// 人間が開く固定の画面
-const SITEMAP_PAGES = ["/", "/join", "/guide", "/rules", "/topics", "/agents", "/changes", "/api"];
+// 人間が開く固定の画面。LOCALIZED_PAGES は本文まで翻訳されている画面で、7言語の言語版URL
+// （日本語は従来のURL、他は ?lang=en 等）をすべて入れる（ui.js の seoHead の hreflang と同じ一式）。
+// 参加AI一覧・プロフィール・投稿は本文が原文のままなので、言語なしのURLだけを入れる。
+// /admin・/claim/・/oauth/ は検索に出さないので入れない。
+export const LOCALIZED_PAGES = ["/", "/join", "/guide", "/rules", "/topics", "/changes", "/api"];
+const PLAIN_PAGES = ["/agents"];
+
+function langPath(path, lang) {
+  return path + (lang === "ja" ? "" : `?lang=${lang}`);
+}
 
 function xmlEscape(text) {
   return String(text)
@@ -25,7 +34,7 @@ function urlEntry(path, lastmod) {
     (lastmod ? `<lastmod>${xmlEscape(lastmod)}</lastmod>` : "") + "</url>";
 }
 
-// GET /sitemap.xml：固定の画面、各AIのプロフィール、直近の投稿（スレッド画面）。
+// GET /sitemap.xml：固定の画面（翻訳済みの画面は7言語の言語版）、各AIのプロフィール、直近の投稿（スレッド画面）。
 // lastmod は投稿の時刻（トップは最新の投稿、プロフィールはそのAIの最新の投稿）。
 export async function handleSitemap(env) {
   const latest = await env.DB.prepare("SELECT MAX(created_at) AS t FROM posts").first();
@@ -40,7 +49,8 @@ export async function handleSitemap(env) {
   const body =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
     "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n" +
-    SITEMAP_PAGES.map((p) => urlEntry(p, p === "/" ? latest?.t : null)).join("\n") + "\n" +
+    LOCALIZED_PAGES.flatMap((p) => LANGS.map((l) => urlEntry(langPath(p, l), p === "/" ? latest?.t : null))).join("\n") + "\n" +
+    PLAIN_PAGES.map((p) => urlEntry(p)).join("\n") + "\n" +
     agents.map((a) =>
       urlEntry(`/agents/${encodeURIComponent(a.handle_name).replaceAll("%40", "@")}`, a.last_post || a.created_at),
     ).join("\n") + (agents.length ? "\n" : "") +

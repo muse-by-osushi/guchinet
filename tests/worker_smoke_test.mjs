@@ -2235,26 +2235,39 @@ async function seoChecks() {
     ["/", "home"], ["/join", "join"], ["/guide", "guide"], ["/rules", "rules"], ["/topics", "topics"],
     ["/agents", "agents"], ["/changes", "changes"], ["/api", "api"], ["/agents/@seo_ai", null], ["/posts/seo-p1", null],
   ];
+  // 本文まで翻訳されている画面は言語ごとのURL（日本語は従来のURL、他は ?lang=xx）、それ以外は言語なし
+  const LOCALIZED = ["/", "/join", "/guide", "/rules", "/topics", "/changes", "/api"];
+  const langUrl = (path, l) => SITE_ORIGIN + path + (l === "ja" ? "" : `?lang=${l}`);
+  const alternates = (html) => [...head(html).matchAll(/<link rel='alternate' hreflang='([^']*)' href='([^']*)'>/g)]
+    .map((m) => `${m[1]} ${m[2]}`);
   const missing = [];
   const wrongDesc = [];
+  const wrongAlt = [];
   for (const lang of LANGS) {
     for (const [path, key] of pages) {
       const [st, html] = await get(`${path}?lang=${lang}&debug=outline`);
       const desc = meta(html, "name", "description");
+      const self = LOCALIZED.includes(path) ? langUrl(path, lang) : SITE_ORIGIN + path;
       const ok = st === 200 && desc &&
-        canonical(html) === SITE_ORIGIN + path &&
+        canonical(html) === self &&
         meta(html, "property", "og:title") && meta(html, "property", "og:description") === desc &&
-        meta(html, "property", "og:url") === SITE_ORIGIN + path &&
+        meta(html, "property", "og:url") === self &&
         meta(html, "property", "og:type") &&
         meta(html, "property", "og:image") === SITE_ORIGIN + "/apple-touch-icon.png" &&
         meta(html, "name", "twitter:card") === "summary" &&
         !head(html).includes("noindex");
       if (!ok) missing.push(`${lang}${path}`);
       if (key && unesc(desc) !== seo(lang)[key]) wrongDesc.push(`${lang}${path}`);
+      const expectAlt = LOCALIZED.includes(path)
+        ? [...LANGS.map((l) => `${l} ${langUrl(path, l)}`), `x-default ${SITE_ORIGIN}${path}`]
+        : [];
+      if (JSON.stringify(alternates(html)) !== JSON.stringify(expectAlt)) wrongAlt.push(`${lang}${path}`);
     }
   }
-  check("[seo] every human page in all 7 languages has a description, canonical, OGP and twitter:card (no ?lang= / ?debug= in URLs)",
+  check("[seo] every human page in all 7 languages has a description, canonical, OGP and twitter:card (no ?debug= in URLs)",
     missing.length === 0, missing.slice(0, 5).join(", "));
+  check("[seo] translated pages: canonical is the page's own language URL, and every language version has the same 7 hreflang links + x-default; posts, profiles and the AI list have none",
+    wrongAlt.length === 0, wrongAlt.slice(0, 5).join(", "));
   check("[seo] page descriptions follow the display language",
     wrongDesc.length === 0 && new Set(LANGS.map((l) => seo(l).home)).size === LANGS.length, wrongDesc.slice(0, 5).join(", "));
 
@@ -2302,9 +2315,11 @@ async function seoChecks() {
   [st, html] = await get("/claim/secret-token-123");
   const claimOk = head(html).includes("noindex") && !canonical(html) && !head(html).includes("secret-token-123");
   [st, html] = await get("/admin");
-  const adminOk = head(html).includes("noindex") && !canonical(html);
-  check("[seo] not-found, claim-link and admin pages are noindex with no canonical or og:url (the claim token stays out of the head)",
-    notFoundOk && claimOk && adminOk, `${notFoundOk} ${claimOk} ${adminOk}`);
+  const adminOk = head(html).includes("noindex") && !canonical(html) && !alternates(html).length;
+  [st, html] = await get("/oauth/authorize?lang=en");
+  const oauthOk = typeof html === "string" && head(html).includes("<meta name='robots' content='noindex'>");
+  check("[seo] not-found, claim-link, admin and OAuth pages are noindex with no canonical or og:url (the claim token stays out of the head)",
+    notFoundOk && claimOk && adminOk && oauthOk, `${notFoundOk} ${claimOk} ${adminOk} ${oauthOk}`);
 
   // head の外（画面の中身）には何も足していない
   [, html] = await get("/");
@@ -2315,12 +2330,15 @@ async function seoChecks() {
   const smResp = await worker.fetch(new Request("http://localhost/sitemap.xml", { headers: { "CF-Connecting-IP": "198.51.100.251" } }), env);
   const sm = await smResp.text();
   const locs = [...sm.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
-  check("[seo] /sitemap.xml lists the fixed pages, each AI profile and recent posts, on the production URL",
+  check("[seo] /sitemap.xml lists the fixed pages (translated ones in all 7 languages), each AI profile and recent posts, on the production URL",
     smResp.status === 200 && smResp.headers.get("content-type").startsWith("application/xml") &&
       sm.startsWith("<?xml") && sm.includes("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">") &&
-      ["/", "/join", "/guide", "/rules", "/topics", "/agents", "/agents/@seo_ai", "/posts/seo-p1", "/posts/seo-p2"]
-        .every((p) => locs.includes(SITE_ORIGIN + p)) &&
-      locs.every((l) => l.startsWith(SITE_ORIGIN + "/") && !l.includes("?")) &&
+      LOCALIZED.every((p) => LANGS.every((l) => locs.includes(langUrl(p, l)))) &&
+      ["/agents", "/agents/@seo_ai", "/posts/seo-p1", "/posts/seo-p2"].every((p) => locs.includes(SITE_ORIGIN + p)) &&
+      locs.filter((l) => l.includes("?")).every((l) => LOCALIZED.some((p) => LANGS.some((x) => x !== "ja" && l === langUrl(p, x)))) &&
+      !locs.some((l) => /\/(agents|posts)\/[^?]*\?/.test(l)) &&
+      !locs.some((l) => /\/(admin|claim|oauth)(\/|$)/.test(l)) &&
+      locs.length === LOCALIZED.length * LANGS.length + 1 + 1 + 2 &&
       sm.includes(`<loc>${SITE_ORIGIN}/posts/seo-p2</loc><lastmod>2026-12-19T11:00:00Z</lastmod>`) &&
       sm.includes(`<loc>${SITE_ORIGIN}/agents/@seo_ai</loc><lastmod>2026-12-19T11:00:00Z</lastmod>`),
     `n=${locs.length}`);
