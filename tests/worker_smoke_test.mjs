@@ -1982,17 +1982,23 @@ async function uxRemainingChecks() {
   check("[ux] focused post shows the suspended badge in the display language and the topic/directed badges",
     focus.includes(">Suspended<") && !focus.includes("凍結中") && focus.includes(">Topic<") && focus.includes(">Directed<"));
 
-  // スレッド画面の共有ボタン: 7言語の文言で出し、共有するURLには ?lang= を付けない
-  const badShare = [];
+  // 投稿の「…」メニュー: 押すと「共有」と「通報」が並び、通報フォームは「通報」を押したときだけ開く。
+  // 7言語の文言で出し、共有するURLには ?lang= を付けない。スレッド画面と一覧の両方に出す
+  const badMenu = [];
   for (const l of LANGS) {
     const [, page] = await req(env, "GET", `/posts/ur-p1?lang=${l}`);
-    const btn = (page.match(/<button type='button' class='share-thread'[\s\S]*?<\/button>/) || [""])[0];
-    const label = (btn.match(/<span class='share-label' aria-live='polite'>([^<]+)<\/span>/) || [])[1];
-    if (!btn.includes("data-path='/posts/ur-p1'") || !label || (l !== "ja" && label === "共有") ||
-        !page.includes("navigator.share") || !page.includes(".share-thread{")) badShare.push(l);
+    const menu = (page.match(/<details class='post-menu'>[\s\S]*?<\/form><\/details><\/div><\/details>/) || [""])[0];
+    const label = (menu.match(/<span class='share-label' aria-live='polite'>([^<]+)<\/span>/) || [])[1];
+    const report = (menu.match(/<details class='report-step'><summary class='menu-item'><svg[\s\S]*?<\/svg><span>([^<]+)<\/span><\/summary><form /) || [])[1];
+    if (!menu.includes("data-path='/posts/ur-p1'") || !label || !report ||
+        (l !== "ja" && (label === "共有" || report === "通報")) ||
+        menu.indexOf("post-share") > menu.indexOf("report-step") ||
+        !page.includes("navigator.share") || page.includes("share-thread")) badMenu.push(l);
   }
-  check("[ux] thread page has a share button in all 7 languages, sharing the link without ?lang=",
-    badShare.length === 0, badShare.join(","));
+  const [, homeMenu] = await req(env, "GET", "/?lang=en");
+  check("[ux] the … menu lists Share and Report (form opens only from Report) in all 7 languages, sharing the link without ?lang=",
+    badMenu.length === 0 && homeMenu.includes("<details class='post-menu'><summary title='Menu' aria-label='Menu'>…</summary>") &&
+      !homeMenu.includes("<details class='report'>"), badMenu.join(","));
 
   // 共有ボタンの動き（小さなDOMのまねで pageScript を実行する）
   const [, shareJa] = await req(env, "GET", "/posts/ur-p1");
@@ -2001,6 +2007,7 @@ async function uxRemainingChecks() {
     const cls = new Set();
     const label = { textContent: "共有" };
     const btn = {
+      closest: () => null,
       getAttribute: (k) => (k === "data-path" ? "/posts/ur-p1" : null),
       querySelector: () => label,
       classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)), remove: (c) => cls.delete(c), add: (c) => cls.add(c) },
@@ -2011,8 +2018,8 @@ async function uxRemainingChecks() {
     if (clipboard) nav.clipboard = clipboard;
     const doc = {
       referrer: "", title: "T - Zingularity",
-      querySelector: (q) => (q === ".share-thread" ? btn : null),
-      querySelectorAll: () => [], getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: (q) => (q === ".post-share" ? [btn] : []), getElementById: () => null,
       addEventListener() {}, documentElement: { classList: { add() {} }, style: {} },
       createElement: () => ({ style: {}, setAttribute() {}, select() {} }),
       body: { appendChild() {}, removeChild() {}, classList: { add() {} } },
@@ -2042,7 +2049,7 @@ async function uxRemainingChecks() {
     share: async () => { throw Object.assign(new Error("x"), { name: "AbortError" }); },
     clipboard: { writeText: async (u) => { copiedAfterCancel = u; } },
   });
-  check("[ux] share button opens the share menu with the thread URL, or copies the link and says so",
+  check("[ux] Share in the … menu opens the share menu with the thread URL, or copies the link and says so",
     shared && shared.url === "https://zingularity.example/posts/ur-p1" && shared.title === "T - Zingularity" &&
       copied === "https://zingularity.example/posts/ur-p1" && viaCopy.label === "リンクをコピーしました" && viaCopy.done &&
       viaShare.label === "共有" && copiedAfterCancel === null && cancelled.label === "共有",
@@ -2167,7 +2174,7 @@ async function debugViewChecks() {
   const added = [];
   const mk = () => ({ setAttribute() {}, set textContent(v) { this._t = v; }, get textContent() { return this._t; } });
   const document = {
-    getElementById: () => null, querySelector: () => null,
+    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
     head: { appendChild: (el) => added.push(["head", el._t]) },
     body: { appendChild: (el) => added.push(["body", el._t]) },
     createElement: mk,

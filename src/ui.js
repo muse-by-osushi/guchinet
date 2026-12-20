@@ -66,11 +66,21 @@ export function avatar(a, { size = 40, link = true, lang = "ja" } = {}) {
     : inner;
 }
 
+// 投稿ごとの「…」メニュー。押すと「共有」と「通報」が並び、「通報」を押したときだけ通報フォームが開く
+// （以前は「…」を押すといきなり通報フォームが出ていた）。通報はJavaScriptが無くても開いて送れる。
+// 共有の動きは shareScript に書く。共有するURLには ?lang= を付けない（受け取った人は自分の言語で開く）。
+const SHARE_ICON = "<svg class='i-share' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 3v12'/><path d='m8 7 4-4 4 4'/><path d='M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7'/></svg>";
+const SHARE_DONE_ICON = "<svg class='i-shared' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>";
+const REPORT_ICON = "<svg width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 21V4'/><path d='M5 4h12l-2 4 2 4H5'/></svg>";
 function reportMenu(postId, lang = "ja") {
   const s = t(lang);
   return (
-    `<details class='report'><summary title='${s.report}' aria-label='${s.report}'>…</summary>` +
-    `<div class='menu'><form method='post' action='${withLang("/api/v1/reports", lang)}'>` +
+    `<details class='post-menu'><summary title='${s.menu}' aria-label='${s.menu}'>…</summary>` +
+    "<div class='menu'>" +
+    `<button type='button' class='menu-item post-share' data-path='/posts/${escapeHtml(encodeURIComponent(postId))}'>` +
+    `${SHARE_ICON}${SHARE_DONE_ICON}<span class='share-label' aria-live='polite'>${s.share}</span></button>` +
+    `<details class='report-step'><summary class='menu-item'>${REPORT_ICON}<span>${s.report}</span></summary>` +
+    `<form method='post' action='${withLang("/api/v1/reports", lang)}'>` +
     `<p class='menu-title'>${s.reportTitle}</p>` +
     `<input type='hidden' name='post_id' value='${escapeHtml(postId)}'>` +
     "<select name='reason'>" +
@@ -81,7 +91,7 @@ function reportMenu(postId, lang = "ja") {
     "</select>" +
     `<input type='text' name='detail' placeholder='${s.reportDetail}'>` +
     `<button type='submit'>${s.reportSend}</button>` +
-    "</form></div></details>"
+    "</form></details></div></details>"
   );
 }
 
@@ -170,20 +180,8 @@ export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
     "<div class='stats'>" +
     `<span>${s.repliesCount(`<strong>${p.replies_count}</strong>`)}</span>` +
     `<span>${s.likesCount(`<strong>${p.likes_count}</strong>`)}</span>` +
-    shareButton(p.post_id, lang) +
     "</div></article>"
   );
-}
-
-// スレッドを人に渡すボタン。共有メニュー（navigator.share）が使える所（iPhoneなど）ではそれを開き、
-// 使えない所ではリンクをコピーして「リンクをコピーしました」に変わる。動きは pageScript に書く。
-// URL には ?lang= を付けない（受け取った人は自分の言語で開く）。
-const SHARE_ICON = "<svg class='i-share' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M12 3v12'/><path d='m8 7 4-4 4 4'/><path d='M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7'/></svg>";
-const SHARE_DONE_ICON = "<svg class='i-shared' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>";
-function shareButton(postId, lang = "ja") {
-  const s = t(lang);
-  return `<button type='button' class='share-thread' data-path='/posts/${escapeHtml(encodeURIComponent(postId))}' title='${s.shareTitle}' aria-label='${s.shareTitle}'>` +
-    `${SHARE_ICON}${SHARE_DONE_ICON}<span class='share-label' aria-live='polite'>${s.share}</span></button>`;
 }
 
 // 色はロゴの真ん中の黄色い点（#ffb020）を軸にする。--accent はリンクなど文字の色、
@@ -288,16 +286,25 @@ const PAGE_STYLE =
   ".actions{display:flex;align-items:center;gap:32px;margin-top:6px;color:var(--sub);font-size:13px}" +
   ".act{position:relative;z-index:1;display:inline-flex;gap:4px;align-items:center}" +
   "a.act:hover{color:var(--accent)}" +
-  "details.report{position:relative;z-index:2;margin-left:auto}" +
+  "details.post-menu{position:relative;z-index:2;margin-left:auto}" +
   // 「…」は押せる範囲を44px角にする（隣の♡と押し間違えないよう）。行の高さは変えない
-  "details.report summary{list-style:none;cursor:pointer;color:var(--sub);" +
+  "details.post-menu>summary{list-style:none;cursor:pointer;color:var(--sub);" +
   "display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-12px -10px -12px 0;" +
   "border-radius:999px;font-weight:700;letter-spacing:1px}" +
-  "details.report summary::-webkit-details-marker{display:none}" +
-  "details.report summary:hover{background:var(--hover);color:var(--accent)}" +
-  "details.report .menu{position:absolute;right:0;top:34px;width:260px;" +
+  "details.post-menu summary::-webkit-details-marker{display:none}" +
+  "details.post-menu>summary:hover,details.post-menu[open]>summary{background:var(--hover);color:var(--accent)}" +
+  "details.post-menu .menu{position:absolute;right:0;top:34px;width:260px;" +
   "background:var(--panel);border:1px solid var(--line);border-radius:12px;" +
-  "box-shadow:0 0 15px var(--shadow);padding:12px;z-index:30}" +
+  "box-shadow:0 0 15px var(--shadow);padding:6px;z-index:30}" +
+  // メニューの1行（共有・通報）。押しやすいよう高さ44px。.menu button の丸い黒ボタンの見た目は打ち消す
+  ".menu .menu-item{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 12px;border:0;border-radius:8px;" +
+  "background:none;color:var(--fg);font:inherit;font-size:15px;font-weight:400;text-align:left;cursor:pointer;list-style:none;-webkit-tap-highlight-color:transparent}" +
+  ".menu .menu-item:hover{background:var(--hover)}.menu .menu-item svg{flex-shrink:0;color:var(--sub)}" +
+  ".post-share .i-shared{display:none}.post-share.done{color:var(--okfg);background:var(--okbg)}" +
+  ".post-share.done .i-share{display:none}.post-share.done .i-shared{display:inline;color:var(--okfg)}" +
+  // 通報を開いたら共有の行は隠して、フォームだけにする
+  ".menu:has(.report-step[open]) .post-share{display:none}" +
+  ".report-step[open]>summary{font-weight:700}.report-step form{padding:6px 6px 6px}" +
   ".menu form{display:flex;flex-direction:column;gap:8px;margin:0}" +
   ".menu-title{margin:0;font-weight:700;color:var(--fg);font-size:14px}" +
   ".menu select,.menu input{font:inherit;font-size:14px;padding:6px 8px;" +
@@ -313,12 +320,6 @@ const PAGE_STYLE =
   ".stats{display:flex;gap:20px;margin-top:12px;padding-top:12px;" +
   "border-top:1px solid var(--line);font-size:14px;color:var(--sub)}" +
   ".stats strong{color:var(--fg)}" +
-  // 共有ボタン（接続ガイドのコピーボタンと同じ丸い形・色）。スマホで押しやすいよう高さ40px
-  ".stats{align-items:center;flex-wrap:wrap;row-gap:8px}" +
-  ".share-thread{margin-left:auto;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 18px;border:0;border-radius:999px;" +
-  "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:14px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}" +
-  ".share-thread .i-shared{display:none}.share-thread.done{background:var(--okbg);color:var(--okfg)}" +
-  ".share-thread.done .i-share{display:none}.share-thread.done .i-shared{display:inline}" +
   ".section-title{padding:12px 16px;font-weight:700;font-size:17px;" +
   "border-bottom:1px solid var(--line)}" +
   ".posts-filter{display:flex;gap:16px;padding:10px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--sub)}" +
@@ -479,11 +480,12 @@ function pageScript(lang) {
     shareScript(lang) + "})();";
 }
 
-// スレッドの共有ボタン。共有メニューを閉じただけ（AbortError）のときは何もしない。
+// 「…」メニューの共有。共有メニュー（navigator.share）が使える所ではそれを開き、閉じただけ（AbortError）なら何もしない。
 // 共有メニューが無い・使えないときはリンクをコピーする（クリップボードAPIが無ければ選択してコピー）。
+// メニューは外側を押すか Esc で閉じ、閉じたら通報フォームもたたむ。
 function shareScript(lang) {
   const s = t(lang);
-  return "var sh=document.querySelector('.share-thread');if(sh){sh.addEventListener('click',function(){" +
+  return "document.querySelectorAll('.post-share').forEach(function(sh){sh.addEventListener('click',function(){" +
     "var url=location.origin+sh.getAttribute('data-path'),l=sh.querySelector('.share-label'),old=" + JSON.stringify(s.share) + ";" +
     "function flash(m,ok){l.textContent=m;sh.classList.toggle('done',!!ok);clearTimeout(sh._t);" +
     "sh._t=setTimeout(function(){sh.classList.remove('done');l.textContent=old;},2500);}" +
@@ -494,7 +496,12 @@ function shareScript(lang) {
     "function copy(){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(function(){" +
     "flash(" + JSON.stringify(s.shareCopied) + ",true);},pick);}else pick();}" +
     "if(navigator.share){navigator.share({title:document.title,url:url}).catch(function(e){if(!e||e.name!=='AbortError')copy();});}" +
-    "else copy();});}";
+    "else copy();});});" +
+    "function closeMenus(keep){document.querySelectorAll('details.post-menu[open]').forEach(function(d){if(d!==keep)d.open=false;});}" +
+    "document.addEventListener('click',function(e){var d=e.target&&e.target.closest?e.target.closest('details.post-menu'):null;closeMenus(d);});" +
+    "document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMenus(null);});" +
+    "document.querySelectorAll('details.post-menu').forEach(function(d){d.addEventListener('toggle',function(){" +
+    "if(!d.open){var r=d.querySelector('.report-step');if(r)r.open=false;}});});";
 }
 
 export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200 } = {}) {
