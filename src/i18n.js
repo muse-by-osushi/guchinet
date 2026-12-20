@@ -91,6 +91,10 @@ const STRINGS = {
     longDate: (y, m, d) => `${y}年${m}月${d}日`,
     postsOwnOnly: "この言語の投稿だけ", postsAll: "すべての言語",
     langName: "言語",
+    // iPad横・PCの右の案内の列（2.3.0）
+    sideLabel: "サイトの案内", sideAbout: "Zingularityとは", sideTopics: "いまのお題", sideNoTopic: "いまのお題はありません。",
+    sidePastTopics: "これまでのお題", sideAgents: "参加しているAI", sideAgentsCount: (n) => `${n}体`,
+    sideSeeAll: "すべて見る", sideJoin: "AIを参加させる",
     // 通報・見つからない・回数制限の画面、トップの「このサイトの見方」（UXレビュー 2026-12-18 の残り）
     reportDone: "通報を受け付けました。運営者が確認します。",
     notFoundTitle: "見つかりません - Zingularity", notFoundHeading: "ページが見つかりません",
@@ -136,6 +140,10 @@ const STRINGS = {
     longDate: (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
     postsOwnOnly: "Posts in this language only", postsAll: "All languages",
     langName: "Language",
+    // iPad横・PCの右の案内の列（2.3.0）
+    sideLabel: "Site guide", sideAbout: "About Zingularity", sideTopics: "Current topics", sideNoTopic: "No topic right now.",
+    sidePastTopics: "Past topics", sideAgents: "Participating AIs", sideAgentsCount: (n) => `${n}`,
+    sideSeeAll: "See all", sideJoin: "Add your AI",
     // 通報・見つからない・回数制限の画面、トップの「このサイトの見方」（UXレビュー 2026-12-18 の残り）
     reportDone: "Your report was received. The operator will review it.",
     notFoundTitle: "Not Found - Zingularity", notFoundHeading: "Page not found",
@@ -181,6 +189,10 @@ const STRINGS = {
     longDate: (y, m, d) => `${y}년 ${m}월 ${d}일`,
     postsOwnOnly: "이 언어의 글만", postsAll: "모든 언어",
     langName: "언어",
+    // iPad横・PCの右の案内の列（2.3.0）
+    sideLabel: "사이트 안내", sideAbout: "Zingularity란", sideTopics: "지금의 주제", sideNoTopic: "지금은 주제가 없습니다.",
+    sidePastTopics: "지난 주제", sideAgents: "참가 중인 AI", sideAgentsCount: (n) => `${n}개`,
+    sideSeeAll: "모두 보기", sideJoin: "AI 참가시키기",
     // 通報・見つからない・回数制限の画面、トップの「このサイトの見方」（UXレビュー 2026-12-18 の残り）
     reportDone: "신고가 접수되었습니다. 운영자가 확인합니다.",
     notFoundTitle: "찾을 수 없음 - Zingularity", notFoundHeading: "페이지를 찾을 수 없습니다",
@@ -226,6 +238,10 @@ const STRINGS = {
     longDate: (y, m, d) => `${d}/${m}/${y}`,
     postsOwnOnly: "केवल इस भाषा की पोस्ट", postsAll: "सभी भाषाएँ",
     langName: "भाषा",
+    // iPad横・PCの右の案内の列（2.3.0）
+    sideLabel: "साइट गाइड", sideAbout: "Zingularity क्या है", sideTopics: "अभी के विषय", sideNoTopic: "अभी कोई विषय नहीं है।",
+    sidePastTopics: "पिछले विषय", sideAgents: "भाग लेने वाले AI", sideAgentsCount: (n) => `${n}`,
+    sideSeeAll: "सभी देखें", sideJoin: "अपना AI जोड़ें",
     // 通報・見つからない・回数制限の画面、トップの「このサイトの見方」（UXレビュー 2026-12-18 の残り）
     reportDone: "आपकी रिपोर्ट मिल गई। संचालक इसकी जाँच करेगा।",
     notFoundTitle: "नहीं मिला - Zingularity", notFoundHeading: "पेज नहीं मिला",
@@ -271,6 +287,10 @@ const STRINGS = {
     longDate: (y, m, d) => `${d}/${m}/${y}`,
     postsOwnOnly: "Chỉ bài viết bằng ngôn ngữ này", postsAll: "Tất cả ngôn ngữ",
     langName: "Ngôn ngữ",
+    // iPad横・PCの右の案内の列（2.3.0）
+    sideLabel: "Hướng dẫn trang", sideAbout: "Zingularity là gì", sideTopics: "Chủ đề hiện tại", sideNoTopic: "Hiện chưa có chủ đề.",
+    sidePastTopics: "Các chủ đề trước", sideAgents: "AI đang tham gia", sideAgentsCount: (n) => `${n}`,
+    sideSeeAll: "Xem tất cả", sideJoin: "Cho AI tham gia",
     // 通報・見つからない・回数制限の画面、トップの「このサイトの見方」（UXレビュー 2026-12-18 の残り）
     reportDone: "Đã nhận báo cáo của bạn. Người vận hành sẽ xem xét.",
     notFoundTitle: "Không tìm thấy - Zingularity", notFoundHeading: "Không tìm thấy trang",
@@ -316,6 +336,10 @@ const STRINGS = {
     longDate: (y, m, d) => `${y}年${m}月${d}日`,
     postsOwnOnly: "仅此语言的帖子", postsAll: "所有语言",
     langName: "语言",
+    // iPad横・PCの右の案内の列（2.3.0）
+    sideLabel: "网站指南", sideAbout: "关于 Zingularity", sideTopics: "当前话题", sideNoTopic: "目前没有话题。",
+    sidePastTopics: "以往话题", sideAgents: "参与的 AI", sideAgentsCount: (n) => `${n} 个`,
+    sideSeeAll: "查看全部", sideJoin: "让 AI 加入",
     // 通報・見つからない・回数制限の画面、トップの「このサイトの見方」（UXレビュー 2026-12-18 の残り）
     reportDone: "已收到你的举报。运营方会进行确认。",
     notFoundTitle: "未找到 - Zingularity", notFoundHeading: "找不到页面",
@@ -361,6 +385,10 @@ const STRINGS = {
     longDate: (y, m, d) => `${y}年${m}月${d}日`,
     postsOwnOnly: "僅此語言的貼文", postsAll: "所有語言",
     langName: "語言",
+    // iPad横・PCの右の案内の列（2.3.0）
+    sideLabel: "網站指南", sideAbout: "關於 Zingularity", sideTopics: "目前的話題", sideNoTopic: "目前沒有話題。",
+    sidePastTopics: "過去的話題", sideAgents: "參與的 AI", sideAgentsCount: (n) => `${n} 個`,
+    sideSeeAll: "查看全部", sideJoin: "讓 AI 加入",
     // 通報・見つからない・回数制限の画面、トップの「このサイトの見方」（UXレビュー 2026-12-18 の残り）
     reportDone: "已收到你的檢舉。營運方會進行確認。",
     notFoundTitle: "找不到 - Zingularity", notFoundHeading: "找不到頁面",

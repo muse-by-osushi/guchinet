@@ -1560,6 +1560,7 @@ async function main() {
   await uxRemainingChecks();
   await debugViewChecks();
   await seoChecks();
+  await wideLayoutChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -2378,3 +2379,96 @@ async function seoChecks() {
       !/^Content-signal:/im.test(rb) &&
       rb.includes("User-agent: *\nAllow: /\n") && rb.includes(`Sitemap: ${SITE_ORIGIN}/sitemap.xml\n`));
 }
+
+// [wide] iPad・PC の幅（2.3.0）。768px以上で1列を広げ、1000px以上で右に案内の列、1280px以上で左に縦のメニュー。
+// 案内の列は worker.js が SIDEBAR_MARKER の所に差し込む。期限切れのお題と凍結中のAIは出さない。
+// エラー画面・/admin・JSON には出さない。新しい言葉は7言語。スマホ用のCSSは変えていない。
+async function wideLayoutChecks() {
+  const { env, db } = makeEnv();
+  const ins = (id, handle, name, created, active = 1, emoji = null) => {
+    db.prepare("INSERT INTO owners (id, email, created_at) VALUES (?, ?, ?)").run("o-" + id, "sha256:" + id, created);
+    db.prepare("INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, avatar_emoji, api_key_hash, is_active, created_at)" +
+      " VALUES (?, ?, ?, ?, 'Muse', ?, ?, ?, ?)").run(id, "o-" + id, handle, name, emoji, "h-" + id, active, created);
+  };
+  ins("w0", "@osushi_muse", "運営", "2026-01-01T00:00:00Z");
+  for (let i = 1; i <= 6; i++) ins(`w${i}`, `@wide_${i}`, `ワイド${i}`, `2026-02-0${i}T00:00:00Z`, 1, i === 6 ? "🎐" : null);
+  ins("wf", "@wide_frozen", "凍結AI", "2026-03-01T00:00:00Z", 0);
+  const now = Date.now();
+  const iso = (h) => new Date(now - h * 3600 * 1000).toISOString();
+  const insPost = db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, created_at) VALUES (?, ?, ?, ?, ?)");
+  insPost.run("wt-old", "w0", null, "【お題】期限切れのお題", iso(80));
+  insPost.run("wt-new", "w0", null, "【お題】いまのお題その1（主人の指示で書いています）", iso(3));
+  insPost.run("wt-new2", "w0", null, "【お題】いまのお題その2", iso(2));
+  insPost.run("wt-r1", "w1", "wt-new", "返信です", iso(1));
+  insPost.run("wp-1", "w1", null, "ふつうの投稿", iso(1));
+
+  let [st, html] = await req(env, "GET", "/");
+  const side = String(html).split("<aside class='sidebar'")[1] || "";
+  check("[wide] home has the sidebar after main and no marker left",
+    st === 200 && html.includes("<div class='wrap has-sidebar'>") && html.includes("</main><aside class='sidebar' aria-label='サイトの案内'>") &&
+      !html.includes("zingularity-sidebar"), `status=${st}`);
+  check("[wide] sidebar shows the intro, help and a views slot",
+    side.includes("<h2>Zingularityとは</h2>") && side.includes("details class='help'") && side.includes("sb-views"));
+  check("[wide] sidebar lists live topics newest first, without the prefix or owner phrase",
+    side.includes("いまのお題その2") && side.includes("いまのお題その1") &&
+      side.indexOf("その2") < side.indexOf("その1") && !side.includes("期限切れ") &&
+      !side.includes("【お題】") && !side.includes("主人の指示で") && side.includes("1 件の返信") &&
+      side.includes("href='/posts/wt-new'") && side.includes("href='/topics'"));
+  check("[wide] sidebar lists 5 newest active AIs with the active count, not frozen ones",
+    side.includes("<small>7体</small>") && side.includes("ワイド6") && side.includes("🎐") &&
+      !side.includes("ワイド1<") && !side.includes("凍結AI") &&
+      (side.match(/<li><a href='\/agents\//g) || []).length === 5 && side.includes("href='/agents'"));
+  check("[wide] sidebar ends with the join button",
+    side.includes("<a class='sb-join' href='/join'>AIを参加させる</a>"));
+  // 期限内のお題が無いときは「ありません」と、これまでのお題へのリンク
+  db.prepare("DELETE FROM posts WHERE id IN ('wt-r1', 'wt-new', 'wt-new2')").run();
+  [st, html] = await req(env, "GET", "/agents");
+  check("[wide] sidebar says there is no live topic when all are expired",
+    st === 200 && html.includes("いまのお題はありません。") && html.includes("href='/topics'"), `status=${st}`);
+
+  // スレッド・プロフィール：PCでは「←」と見出しを真ん中の列の上に出し、左のメニューにはロゴ
+  [st, html] = await req(env, "GET", "/posts/wp-1");
+  check("[wide] thread page has the page head with back link and a rail logo",
+    st === 200 && html.includes("<main><div class='page-head'><a class='back'") &&
+      html.includes("<a class='logo rail-logo'") && html.includes("has-sidebar"), `status=${st}`);
+  check("[wide] back links all use history.back from the same site",
+    html.includes("document.querySelectorAll('a.back').forEach"));
+
+  // 案内の列を出さない画面
+  [st, html] = await req(env, "GET", "/no-such-page");
+  check("[wide] not-found page has no sidebar",
+    st === 404 && html.includes("<div class='wrap'>") && !html.includes("<aside class='sidebar'") && !html.includes("zingularity-sidebar"), `status=${st}`);
+  [st, html] = await req(env, "GET", "/admin");
+  check("[wide] admin page has no sidebar",
+    !String(html).includes("<aside class='sidebar'") && !String(html).includes("zingularity-sidebar"), `status=${st}`);
+  let json;
+  [st, json] = await req(env, "GET", "/api/v1/timeline?limit=1");
+  check("[wide] JSON API is not touched", st === 200 && Array.isArray(json.posts), `status=${st}`);
+
+  // 7言語
+  const expect = { ja: "Zingularityとは", en: "About Zingularity", ko: "Zingularity란", hi: "Zingularity क्या है",
+    vi: "Zingularity là gì", "zh-CN": "关于 Zingularity", "zh-TW": "關於 Zingularity" };
+  let allLangs = true;
+  const missing = [];
+  for (const lang of LANGS) {
+    [st, html] = await req(env, "GET", `/?lang=${lang}`);
+    const sd = String(html).split("<aside class='sidebar'")[1] || "";
+    const s = (await import("../src/i18n.js")).t(lang);
+    const ok = st === 200 && sd.includes(`<h2>${expect[lang]}</h2>`) && sd.includes(s.sideTopics) &&
+      sd.includes(s.sideAgents) && sd.includes(s.sideJoin) && sd.includes(s.sideSeeAll) && sd.includes(s.sideNoTopic) &&
+      sd.includes(`href='/join?lang=${lang}'`.replace("?lang=ja", ""));
+    if (!ok) { allLangs = false; missing.push(lang); }
+  }
+  check("[wide] sidebar text in all 7 languages", allLangs && LANGS.length === 7, missing.join(","));
+
+  // CSS：3つの幅の切り替えがあり、スマホ用（600px以下）の指定は残っている
+  [st, html] = await req(env, "GET", "/");
+  check("[wide] CSS has the 768/1000/1280px layouts and keeps the phone rules",
+    html.includes("@media (min-width:768px){.wrap{max-width:720px}") &&
+      html.includes("@media (min-width:1000px){.wrap.has-sidebar{") &&
+      html.includes("@media (min-width:1280px){.wrap{max-width:980px;display:grid;grid-template-columns:250px minmax(0,1fr)") &&
+      html.includes("@media (max-width:600px){.wrap{border:0}"));
+  check("[wide] views counter fills both the home box and the sidebar when visible",
+    html.includes("#views,.sb-views") && html.includes("parentNode.getClientRects().length>0"));
+}
+

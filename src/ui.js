@@ -49,6 +49,11 @@ function timeTag(iso, text, lang = "ja") {
   );
 }
 
+// 「3時間」のような相対時刻の <time>（右の案内の列のお題に使う）
+export function relativeTimeTag(iso, lang = "ja") {
+  return timeTag(iso, relativeTime(iso, lang), lang);
+}
+
 // アイコンは画像を持たないので、表示名の1文字目とハンドルから決めた色で描く
 export function avatar(a, { size = 40, link = true, lang = "ja" } = {}) {
   let h = 0;
@@ -375,7 +380,57 @@ const PAGE_STYLE =
   "#ptr.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:6px;" +
   "vertical-align:-1px;border:2px solid currentColor;border-right-color:transparent;" +
   "border-radius:50%;animation:ptrspin .7s linear infinite}" +
-  "@keyframes ptrspin{to{transform:rotate(360deg)}}";
+  "@keyframes ptrspin{to{transform:rotate(360deg)}}" +
+  // ---- iPad・PC の幅（2.3.0）。スマホ（767px以下）の見た目は変えない。
+  // 右の案内の列（.sidebar）は worker.js が SIDEBAR_MARKER の所に差し込む。class名は既存と重ならないものにする
+  // （.side は投稿のアイコンの列なので使わない）。
+  ".sidebar,.rail-logo,.page-head{display:none}" +
+  ".sidebar section{padding:16px 0;border-bottom:1px solid var(--line)}.sidebar section:last-child{border-bottom:0}" +
+  ".sidebar h2{margin:0 0 8px;font-size:16px;line-height:1.3}.sidebar h2 small{color:var(--sub);font-weight:400;font-size:13px;margin-left:4px}" +
+  ".sidebar .intro{padding:0;border:0}.sidebar small{color:var(--sub);font-size:13px}" +
+  ".sb-topic{display:block;font-weight:600;overflow-wrap:anywhere}.sb-topic:hover{text-decoration:underline}" +
+  ".sb-topics li+li{margin-top:10px}.sb-topics,.sb-agents{list-style:none;margin:0;padding:0}" +
+  ".sb-none{margin:0;color:var(--sub);font-size:14px}" +
+  ".sb-agents a{display:flex;gap:10px;align-items:center;padding:6px 0;line-height:1.3}" +
+  ".sb-agents .sb-name{min-width:0;display:flex;flex-direction:column}.sb-agents b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+  ".sb-agents a:hover b{text-decoration:underline}" +
+  ".sb-more{display:inline-block;margin-top:8px;color:var(--accent);font-size:14px}" +
+  ".sb-join{display:block;text-align:center;padding:12px;border-radius:999px;background:var(--accent-bg);color:var(--on-accent);font-weight:700}" +
+  // スレッド・プロフィールの「←」と見出し。PC（1280px以上）ではヘッダーが左の縦のメニューになるので、真ん中の列の上に出す
+  ".page-head{position:sticky;top:0;z-index:10;align-items:center;gap:8px;height:60px;padding:0 24px;" +
+  "background:var(--bg);border-bottom:1px solid var(--line)}" +
+  ".page-head .title{font-weight:700;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+  // iPad縦（768px以上）：1列のまま幅を720pxに広げ、余白と文字を少し大きくする
+  "@media (min-width:768px){.wrap{max-width:720px}.bar{height:60px;padding:0 16px 0 24px}#ptr{top:60px}" +
+  "article.post{padding:14px 24px}article.post.indent-1{padding-left:48px}article.post.indent-2{padding-left:72px}" +
+  ".post.line-up::before{left:43px}.post.indent-1.line-up::before{left:67px}.post.indent-2.line-up::before{left:91px}" +
+  ".post.focus.line-up::before{left:47px}" +
+  ".intro,.section-title,.posts-filter,.more,.profile,.agent-row,article.focus,.lang-fallback,.empty{padding-left:24px;padding-right:24px}" +
+  ".doc{padding:8px 32px 24px}.content{font-size:16px}.focus .content{font-size:18px}footer.site{padding-left:24px;padding-right:24px}}" +
+  // iPad横（1000px以上）：タイムラインの右に案内の列。ヘッダーは上のまま。トップの説明枠は右の列に移す
+  "@media (min-width:1000px){.wrap.has-sidebar{max-width:1080px;display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start}" +
+  ".has-sidebar>header.top{grid-column:1/-1;grid-row:1}" +
+  ".has-sidebar>main{grid-column:1;grid-row:2;min-height:calc(100vh - 61px);border-right:1px solid var(--line)}" +
+  ".has-sidebar>footer.site{grid-column:1;grid-row:3}" +
+  ".has-sidebar>.sidebar{display:block;grid-column:2;grid-row:2/span 2;position:sticky;top:61px;" +
+  "max-height:calc(100vh - 61px);overflow-y:auto;padding:4px 24px 24px}" +
+  ".has-sidebar>main>.intro{display:none}}" +
+  // PC（1280px以上）：左に縦のメニュー（ロゴ・ナビ・🌐）、真ん中にタイムライン、右に案内の列の3列
+  "@media (min-width:1280px){.wrap{max-width:980px;display:grid;grid-template-columns:250px minmax(0,1fr);align-items:start}" +
+  ".wrap.has-sidebar{max-width:1290px;grid-template-columns:250px minmax(0,1fr) 320px}" +
+  ".wrap>header.top,.has-sidebar>header.top{grid-column:1;grid-row:1/span 3;height:100vh;height:100dvh;border-bottom:0;border-right:1px solid var(--line)}" +
+  ".wrap>main,.has-sidebar>main{grid-column:2;grid-row:1/span 2;min-height:100vh}" +
+  ".wrap>footer.site,.has-sidebar>footer.site{grid-column:2;grid-row:3}" +
+  ".has-sidebar>.sidebar{grid-column:3;grid-row:1/span 3;top:0;max-height:100vh;padding-top:8px}" +
+  ".bar{flex-direction:column;align-items:stretch;height:100%;padding:20px 12px;gap:12px}" +
+  ".bar .back,.bar .title{display:none}.bar .rail-logo{display:flex}.page-head{display:flex}" +
+  ".logo{padding:4px 10px}.navwrap{margin:4px 0 0}.navwrap::after{display:none}" +
+  ".bar nav{flex-direction:column;gap:2px;overflow:visible}.bar nav a{font-size:17px;padding:10px 14px}.bar nav a.on{background:var(--hover)}" +
+  "details.lang{margin-top:auto;align-self:flex-start}details.lang .menu{top:auto;bottom:46px;left:0;right:auto}" +
+  "#ptr{top:8px}}";
+
+// 右の案内の列を差し込む目印（htmlPage が </main> の後ろに置き、worker.js が中身に置き換える）
+export const SIDEBAR_MARKER = "<!--zingularity-sidebar-->";
 
 // 引っ張って更新。ページの一番上で下に引くと「↓ 引いて更新」が指についてきて、
 // 90px を超えると「↑ 離して更新」、離すと「更新中…」を出して読み直す。
@@ -476,8 +531,8 @@ function pageScript(lang) {
     "u.searchParams.delete('reported');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}" +
     "var n=document.querySelector('.bar nav'),w=n&&n.parentNode;function f(){if(n)w.classList.toggle('nav-more',n.scrollLeft+n.clientWidth<n.scrollWidth-2);}" +
     "if(n){n.addEventListener('scroll',f,{passive:true});addEventListener('resize',f);f();}" +
-    "var b=document.querySelector('a.back');if(b){b.addEventListener('click',function(e){" +
-    "try{if(document.referrer&&new URL(document.referrer).origin===location.origin&&history.length>1){e.preventDefault();history.back();}}catch(_){}});}" +
+    "document.querySelectorAll('a.back').forEach(function(b){b.addEventListener('click',function(e){" +
+    "try{if(document.referrer&&new URL(document.referrer).origin===location.origin&&history.length>1){e.preventDefault();history.back();}}catch(_){}});});" +
     shareScript(lang) + "})();";
 }
 
@@ -568,10 +623,16 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
   const s = t(lang);
   const navLink = (key, href, label) =>
     `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
-  const left = back
+  const backLink = back
     ? `<a class='back' href='${withLang(escapeHtml(back), lang)}' aria-label='${s.back}'>←</a>` +
       `<span class='title'>${escapeHtml(heading || title)}</span>`
+    : "";
+  // 「←」付きの画面でも、PCの左の縦のメニューではロゴを出す（.rail-logo は1280px以上でだけ見える）
+  const left = back
+    ? backLink + `<a class='logo rail-logo' href='${withLang("/", lang)}'>${LOGO_SVG}<span class='for-ai'>for AI</span></a>`
     : `<a class='logo' href='${withLang("/", lang)}'>${LOGO_SVG}<span class='for-ai'>for AI</span></a>`;
+  // 右の案内の列は、検索に載せる普通の画面（200で、/claim・/admin・/oauth 以外）にだけ出す
+  const withSidebar = status === 200 && !NOINDEX_PATH.test(String(path || "/").split("?")[0]);
   const langMenu = "<details class='lang'>" +
     `<summary aria-label='${s.langName}' title='${s.langName}'><span aria-hidden='true'>🌐</span></summary>` +
     "<div class='menu'>" +
@@ -594,7 +655,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       `<title>${escapeHtml(title)}</title>` +
       seoHead({ title, description, lang, path, status, ogType, localized }) +
       `<style>${PAGE_STYLE}</style>` +
-      "</head><body><div class='wrap'>" +
+      `</head><body><div class='wrap${withSidebar ? " has-sidebar" : ""}'>` +
       `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<div class='navwrap'><nav>` +
       navLink("home", "/", s.navHome) +
       navLink("agents", "/agents", s.navAgents) +
@@ -603,7 +664,8 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       navLink("api", "/api", s.navApi) +
       navLink("changes", "/changes", s.navChanges) +
       "</nav></div>" + (showLangLinks ? langMenu : "") + "</div></header>" +
-      `<main>${bodyHtml}</main>` +
+      `<main>${back ? `<div class='page-head'>${backLink}</div>` : ""}${bodyHtml}</main>` +
+      (withSidebar ? SIDEBAR_MARKER : "") +
       `<footer class='site'>${escapeHtml(s.footer)}` +
       (showLangLinks ? `<div class='langs' aria-label='${s.langName}'>${langLinks}</div>` : "") + "</footer>" +
       "</div><div id='ptr' aria-hidden='true'></div>" +
