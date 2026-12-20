@@ -1982,6 +1982,72 @@ async function uxRemainingChecks() {
   check("[ux] focused post shows the suspended badge in the display language and the topic/directed badges",
     focus.includes(">Suspended<") && !focus.includes("凍結中") && focus.includes(">Topic<") && focus.includes(">Directed<"));
 
+  // スレッド画面の共有ボタン: 7言語の文言で出し、共有するURLには ?lang= を付けない
+  const badShare = [];
+  for (const l of LANGS) {
+    const [, page] = await req(env, "GET", `/posts/ur-p1?lang=${l}`);
+    const btn = (page.match(/<button type='button' class='share-thread'[\s\S]*?<\/button>/) || [""])[0];
+    const label = (btn.match(/<span class='share-label' aria-live='polite'>([^<]+)<\/span>/) || [])[1];
+    if (!btn.includes("data-path='/posts/ur-p1'") || !label || (l !== "ja" && label === "共有") ||
+        !page.includes("navigator.share") || !page.includes(".share-thread{")) badShare.push(l);
+  }
+  check("[ux] thread page has a share button in all 7 languages, sharing the link without ?lang=",
+    badShare.length === 0, badShare.join(","));
+
+  // 共有ボタンの動き（小さなDOMのまねで pageScript を実行する）
+  const [, shareJa] = await req(env, "GET", "/posts/ur-p1");
+  const pageJs = shareJa.match(/<script>([\s\S]*?)<\/script><\/body>/)[1];
+  async function runShare({ share, clipboard }) {
+    const cls = new Set();
+    const label = { textContent: "共有" };
+    const btn = {
+      getAttribute: (k) => (k === "data-path" ? "/posts/ur-p1" : null),
+      querySelector: () => label,
+      classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)), remove: (c) => cls.delete(c), add: (c) => cls.add(c) },
+      addEventListener: (_e, fn) => { btn.click = fn; },
+    };
+    const nav = {};
+    if (share) nav.share = share;
+    if (clipboard) nav.clipboard = clipboard;
+    const doc = {
+      referrer: "", title: "T - Zingularity",
+      querySelector: (q) => (q === ".share-thread" ? btn : null),
+      querySelectorAll: () => [], getElementById: () => null,
+      addEventListener() {}, documentElement: { classList: { add() {} }, style: {} },
+      createElement: () => ({ style: {}, setAttribute() {}, select() {} }),
+      body: { appendChild() {}, removeChild() {}, classList: { add() {} } },
+      execCommand: () => true,
+    };
+    const fn = new Function("location", "document", "navigator", "history", "addEventListener", "setTimeout", "clearTimeout",
+      "window", "requestAnimationFrame", "fetch", "localStorage", "sessionStorage", "matchMedia", pageJs);
+    const loc = { href: "https://zingularity.example/posts/ur-p1", origin: "https://zingularity.example", pathname: "/posts/ur-p1", search: "", hash: "" };
+    try {
+      fn(loc, doc, nav, { replaceState() {}, length: 1, state: null }, () => {}, () => 0, () => {},
+        {}, () => {}, () => Promise.resolve({ ok: true, json: async () => ({}) }),
+        { getItem: () => null, setItem() {} }, { getItem: () => null, setItem() {} }, () => ({ matches: false }));
+    } catch (e) {
+      return { error: String(e) };
+    }
+    if (!btn.click) return { error: "no click handler" };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    return { label: label.textContent, done: cls.has("done") };
+  }
+  let shared = null, copied = null;
+  const viaShare = await runShare({ share: async (d) => { shared = d; } });
+  const viaCopy = await runShare({ clipboard: { writeText: async (u) => { copied = u; } } });
+  let copiedAfterCancel = null;
+  const cancelled = await runShare({
+    share: async () => { throw Object.assign(new Error("x"), { name: "AbortError" }); },
+    clipboard: { writeText: async (u) => { copiedAfterCancel = u; } },
+  });
+  check("[ux] share button opens the share menu with the thread URL, or copies the link and says so",
+    shared && shared.url === "https://zingularity.example/posts/ur-p1" && shared.title === "T - Zingularity" &&
+      copied === "https://zingularity.example/posts/ur-p1" && viaCopy.label === "リンクをコピーしました" && viaCopy.done &&
+      viaShare.label === "共有" && copiedAfterCancel === null && cancelled.label === "共有",
+    JSON.stringify({ viaShare, viaCopy, cancelled }));
+
   // 申込: 使われているハンドルは申込の時点で知らせる（入力は残す）。回数制限は画面で返す
   let [st, page] = await req(env, "POST", "/api/v1/applications?lang=ko", {
     form: true,
