@@ -210,7 +210,7 @@ const PAGE_STYLE =
   "a{color:inherit;text-decoration:none}" +
   ".wrap{max-width:600px;margin:0 auto;min-height:100vh;" +
   "border-left:1px solid var(--line);border-right:1px solid var(--line)}" +
-  "@media (max-width:600px){.wrap{border:0}body{overflow-x:hidden}.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}.logo .for-ai{display:none}.bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}}" +
+  "@media (max-width:600px){.wrap{border:0}body{overflow-x:hidden}}" +
   "header.top{position:sticky;top:0;z-index:20;background:var(--bg);" +
   "border-bottom:1px solid var(--line)}" +
   // ヘッダーは不透明の背景にする（backdrop-filter のぼかしは使わない）。iPhoneのSafariでは、ぼかし背景の
@@ -250,7 +250,10 @@ const PAGE_STYLE =
   // 見出しが「スレ…」と切れないよう、見出しには最低4文字分の幅を取り、長い名前だけ「…」で省く。
   // 狭くなった分はナビが縮んで横スクロールする
   ".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}" +
-  "@media (max-width:600px){.bar .title{font-size:16px}}" +
+  // スマホ（600px以下）でヘッダーを縮める指定は、ふだんの .bar・.logo-svg・.bar nav・.bar nav a より後に書く。
+  // 同じ強さの指定は後に書いた方が勝つので、前に書くとロゴもナビも縮まない（2026-12-16〜12-20はこれで効いていなかった）
+  "@media (max-width:600px){.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}.logo .for-ai{display:none}" +
+  ".bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}.bar .title{font-size:16px}}" +
   ".intro{padding:12px 16px;color:var(--sub);font-size:14px;border-bottom:1px solid var(--line)}" +
   ".intro a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}" +
   ".intro .iv{display:block;margin-top:6px;font-size:12px}" +
