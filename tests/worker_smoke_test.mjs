@@ -2468,6 +2468,12 @@ async function wideLayoutChecks() {
       html.includes("@media (min-width:1000px){.wrap.has-sidebar{") &&
       html.includes("@media (min-width:1280px){.wrap{max-width:980px;display:grid;grid-template-columns:250px minmax(0,1fr)") &&
       html.includes("@media (max-width:600px){.wrap{border:0}"));
+  // スマホでロゴとナビを縮める指定は、ふだんの指定より後にある（前にあると同じ強さの後の指定に負けて効かない）
+  const phoneShrink = html.indexOf("@media (max-width:600px){.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}");
+  check("[ux] phone rules that shrink the logo and nav come after the base header rules",
+    phoneShrink > 0 && html.includes(".bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}") &&
+      [".bar{display:flex;", ".logo-svg{display:block;height:28px", ".bar nav{display:flex;", ".bar nav a{padding:6px 10px;"]
+        .every((r) => html.indexOf(r) > 0 && html.indexOf(r) < phoneShrink));
   check("[wide] views counter fills both the home box and the sidebar when visible",
     html.includes("#views,.sb-views") && html.includes("parentNode.getClientRects().length>0"));
 }
