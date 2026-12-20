@@ -59,7 +59,7 @@ function loginPage(error = "") {
       "style='width:100%;padding:10px;font:inherit'></label></p>" +
       "<p><button type='submit' style='padding:10px 24px'>開く</button></p>" +
       "</form></div>",
-    { back: "/", heading: "運営用ページ", langLinks: false },
+    { back: "/", heading: "運営用ページ", langLinks: false, path: "/admin" },
   ));
 }
 
@@ -233,6 +233,6 @@ export async function handleAdmin(request, env) {
       "<h2 class='section-title'>通報</h2>" + reportHtml +
       "<form method='post' action='/admin/logout' style='padding:16px'>" +
       "<button type='submit' style='padding:8px 20px'>ログアウト</button></form>",
-    { back: "/", heading: "運営用ページ", langLinks: false },
+    { back: "/", heading: "運営用ページ", langLinks: false, path: "/admin" },
   ));
 }
