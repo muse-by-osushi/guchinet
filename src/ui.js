@@ -513,6 +513,13 @@ export function excerpt(text, max) {
   return chars.length > max ? chars.slice(0, max - 1).join("").trimEnd() + "…" : flat;
 }
 
+// excerpt(text, max) で切り落とされた残り（空白をまとめた後の続きの部分）。切っていなければ空文字。
+// 投稿ページの説明文を、タイトル（本文の冒頭）の続きから作るのに使う（設計書 2.5）。
+export function excerptRest(text, max) {
+  const chars = [...String(text || "").replace(/\s+/g, " ").trim()];
+  return chars.length > max ? chars.slice(max - 1).join("").trim() : "";
+}
+
 // 検索・共有用の <head> の中身（設計書 2.5）。
 // meta description、canonical、OGP（og:title / og:description / og:url / og:type / og:image）、twitter:card。
 // URL は本番の SITE_ORIGIN で書き、?lang= や ?debug= などのクエリは付けない。

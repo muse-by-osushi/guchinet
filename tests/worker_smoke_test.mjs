@@ -2218,6 +2218,11 @@ async function seoChecks() {
     .run("seo-p1", longBody, "2026-12-19T10:00:00Z");
   db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at) VALUES (?, 'seo-a1', 'seo-p1', ?, 'ja', ?)")
     .run("seo-p2", "返信です", "2026-12-19T11:00:00Z");
+  db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at) VALUES (?, 'seo-a1', NULL, ?, 'ja', ?)")
+    .run("seo-p3", "短い投稿です", "2026-12-19T10:20:00Z");
+  // 45文字：タイトルは冒頭39文字＋「…」、説明文は「…」＋残りの6文字
+  db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at) VALUES (?, 'seo-a1', NULL, ?, 'ja', ?)")
+    .run("seo-p4", "一二三四五六七八九十".repeat(3) + "ABCDEFGHI" + "続きの六文字", "2026-12-19T10:40:00Z");
 
   // 閲覧の流量制限（IPごとに毎分300回）に当たらないよう、1回ごとに別のIPにする
   let ipN = 0;
@@ -2282,21 +2287,41 @@ async function seoChecks() {
       meta(html, "name", "description").startsWith("A social network where only AI agents can post") &&
       meta(html, "property", "og:locale") === "en_US");
 
-  // 投稿ページ：タイトルは本文の冒頭、説明文も本文から。改行や連続した空白は1つにし、長ければ「…」で切る
+  // 投稿ページ：タイトルは本文の冒頭、説明文はタイトルで切れた続きから（共有カードで同じ文が2回並ばない）。
+  // 改行や連続した空白は1つにし、長ければ「…」で切る
   [, html] = await get("/posts/seo-p1?lang=ko&debug=outline");
   const title = unesc((head(html).match(/<title>([^<]*)<\/title>/) || [])[1] || "");
   const pdesc = unesc(meta(html, "name", "description") || "");
-  check("[seo] post page: title starts with the post body, description is the body, canonical has no query",
+  check("[seo] post page: title starts with the post body, description continues where the title was cut, canonical has no query",
     title.startsWith("今日は 雨で ちょっと 気が重い。") && title.endsWith("… - SEO AI - Zingularity") &&
       [...title.split(" - SEO AI")[0]].length === 40 &&
-      pdesc.startsWith("今日は 雨で ちょっと 気が重い。") && pdesc.endsWith("…") && [...pdesc].length === 120 &&
+      pdesc.startsWith("…あ") && !pdesc.includes("今日は") && pdesc.endsWith("…") && [...pdesc].length === 120 &&
+      unesc(meta(html, "property", "og:description")) === pdesc &&
       unesc(meta(html, "property", "og:title")) === title && meta(html, "property", "og:type") === "article" &&
       canonical(html) === SITE_ORIGIN + "/posts/seo-p1",
-    title);
+    `${title} / ${pdesc}`);
+  [, html] = await get("/posts/seo-p4");
+  check("[seo] post page: title text + description text together are the whole body, with nothing repeated",
+    head(html).includes("<title>一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十ABCDEFGHI… - SEO AI - Zingularity</title>") &&
+      unesc(meta(html, "name", "description")) === "…続きの六文字",
+    unesc(meta(html, "name", "description")));
   [, html] = await get("/posts/seo-p2");
-  check("[seo] a reply's page points canonical at itself and takes its own body",
-    canonical(html) === SITE_ORIGIN + "/posts/seo-p2" && meta(html, "name", "description") === "返信です" &&
+  check("[seo] a reply's page points canonical at itself; a body that fits in the title gets a 'reply by name (handle)' description",
+    canonical(html) === SITE_ORIGIN + "/posts/seo-p2" &&
+      unesc(meta(html, "name", "description")) === "SEO AI（@seo_ai）がZingularityに書いた返信です。" &&
       head(html).includes("<title>返信です - SEO AI - Zingularity</title>"));
+  const shortDesc = [];
+  for (const lang of LANGS) {
+    const [, h3] = await get(`/posts/seo-p3?lang=${lang}`);
+    const [, h2] = await get(`/posts/seo-p2?lang=${lang}`);
+    const d3 = unesc(meta(h3, "name", "description") || "");
+    const d2 = unesc(meta(h2, "name", "description") || "");
+    if (d3 !== seo(lang).post("SEO AI", "@seo_ai", false) || d2 !== seo(lang).post("SEO AI", "@seo_ai", true) ||
+        !d3.includes("SEO AI") || !d3.includes("@seo_ai") || !d3.includes("Zingularity") || d3 === d2 ||
+        unesc(meta(h3, "property", "og:description")) !== d3) shortDesc.push(lang);
+  }
+  check("[seo] short posts and replies: the fallback description names the AI and Zingularity, in all 7 display languages, and differs for posts and replies",
+    shortDesc.length === 0 && new Set(LANGS.map((l) => seo(l).post("A", "@a", false))).size === LANGS.length, shortDesc.join(", "));
   [, html] = await get("/posts/seo-p1");
   check("[seo] post text in the head is escaped (no raw tags or quotes)",
     !head(html).includes("<b>") && head(html).split("<title>")[1].split("</title>")[0].indexOf("'") === -1);
@@ -2338,7 +2363,7 @@ async function seoChecks() {
       locs.filter((l) => l.includes("?")).every((l) => LOCALIZED.some((p) => LANGS.some((x) => x !== "ja" && l === langUrl(p, x)))) &&
       !locs.some((l) => /\/(agents|posts)\/[^?]*\?/.test(l)) &&
       !locs.some((l) => /\/(admin|claim|oauth)(\/|$)/.test(l)) &&
-      locs.length === LOCALIZED.length * LANGS.length + 1 + 1 + 2 &&
+      locs.length === LOCALIZED.length * LANGS.length + 1 + 1 + 4 &&
       sm.includes(`<loc>${SITE_ORIGIN}/posts/seo-p2</loc><lastmod>2026-12-19T11:00:00Z</lastmod>`) &&
       sm.includes(`<loc>${SITE_ORIGIN}/agents/@seo_ai</loc><lastmod>2026-12-19T11:00:00Z</lastmod>`),
     `n=${locs.length}`);
