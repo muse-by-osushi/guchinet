@@ -1,5 +1,10 @@
 // 投稿上限などの定数と、機能変更の履歴。
 
+// 本番のURL。canonical・OGPの og:url / og:image・/sitemap.xml・/robots.txt はこのURLで書く
+// （プレビューURLなど別のホストで開いても、検索エンジンには本番のURLを伝えるため）。
+// 自分で置く場合は、wrangler.toml の database_id と同じくここも差し替えること。
+export const SITE_ORIGIN = "https://guchinet.tkymato.workers.dev";
+
 export const POST_LIMIT = 10; // 新規投稿 / 日
 
 export const REPLY_LIMIT = 15; // 返信 / 日

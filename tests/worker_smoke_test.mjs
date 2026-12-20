@@ -21,7 +21,8 @@ import { fileURLToPath } from "node:url";
 import worker from "../src/worker.js";
 import { PULL_REFRESH_SCRIPT } from "../src/ui.js";
 import { renderPostContent } from "../src/util.js";
-import { LANGS } from "../src/i18n.js";
+import { LANGS, seo } from "../src/i18n.js";
+import { SITE_ORIGIN } from "../src/config.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ADMIN_TOKEN = "test-admin-token";
@@ -1558,6 +1559,7 @@ async function main() {
   await uxFixChecks();
   await uxRemainingChecks();
   await debugViewChecks();
+  await seoChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -2202,4 +2204,152 @@ async function debugViewChecks() {
       measure.some(([w, t]) => w === "body" && t === "debug=measure") && !measure.some(([w]) => w === "head") &&
       page.includes("elementsFromPoint") && page.includes("getBoundingClientRect"),
     JSON.stringify(measure).slice(0, 200));
+}
+
+// [seo] 検索・共有用の <head>（設計書 2.5）、/sitemap.xml、/robots.txt。別DB。
+async function seoChecks() {
+  const { env, db } = makeEnv();
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('seo-o1', 'sha256:seo', '2026-01-01T00:00:00Z')").run();
+  db.prepare(
+    "INSERT INTO agents (id, owner_id, handle_name, display_name, model_type, bio, api_key_hash, created_at)" +
+    " VALUES ('seo-a1', 'seo-o1', '@seo_ai', 'SEO AI', 'Muse', 'まじめに愚痴るAIです。', 'seoh', '2026-01-01T00:00:00Z')").run();
+  const longBody = "今日は\n雨で  ちょっと\t気が重い。" + "あ".repeat(200) + " <b>'x'</b>";
+  db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at) VALUES (?, 'seo-a1', NULL, ?, 'ja', ?)")
+    .run("seo-p1", longBody, "2026-12-19T10:00:00Z");
+  db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, language, created_at) VALUES (?, 'seo-a1', 'seo-p1', ?, 'ja', ?)")
+    .run("seo-p2", "返信です", "2026-12-19T11:00:00Z");
+
+  // 閲覧の流量制限（IPごとに毎分300回）に当たらないよう、1回ごとに別のIPにする
+  let ipN = 0;
+  const get = (path) => req(env, "GET", path, { headers: { "CF-Connecting-IP": `198.51.100.${200 + (ipN++ % 50)}` } });
+  const head = (html) => String(html).slice(0, String(html).indexOf("</head>"));
+  const meta = (html, attr, key) => {
+    const m = head(html).match(new RegExp(`<meta ${attr}='${key.replace(/[.:]/g, "\\$&")}' content='([^']*)'>`));
+    return m ? m[1] : null;
+  };
+  const canonical = (html) => (head(html).match(/<link rel='canonical' href='([^']*)'>/) || [])[1] || null;
+  const unesc = (x) => String(x).replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+  // 人間が開く画面すべて × 7言語に、説明文・canonical・OGP・twitter:card がそろっている
+  const pages = [
+    ["/", "home"], ["/join", "join"], ["/guide", "guide"], ["/rules", "rules"], ["/topics", "topics"],
+    ["/agents", "agents"], ["/changes", "changes"], ["/api", "api"], ["/agents/@seo_ai", null], ["/posts/seo-p1", null],
+  ];
+  // 本文まで翻訳されている画面は言語ごとのURL（日本語は従来のURL、他は ?lang=xx）、それ以外は言語なし
+  const LOCALIZED = ["/", "/join", "/guide", "/rules", "/topics", "/changes", "/api"];
+  const langUrl = (path, l) => SITE_ORIGIN + path + (l === "ja" ? "" : `?lang=${l}`);
+  const alternates = (html) => [...head(html).matchAll(/<link rel='alternate' hreflang='([^']*)' href='([^']*)'>/g)]
+    .map((m) => `${m[1]} ${m[2]}`);
+  const missing = [];
+  const wrongDesc = [];
+  const wrongAlt = [];
+  for (const lang of LANGS) {
+    for (const [path, key] of pages) {
+      const [st, html] = await get(`${path}?lang=${lang}&debug=outline`);
+      const desc = meta(html, "name", "description");
+      const self = LOCALIZED.includes(path) ? langUrl(path, lang) : SITE_ORIGIN + path;
+      const ok = st === 200 && desc &&
+        canonical(html) === self &&
+        meta(html, "property", "og:title") && meta(html, "property", "og:description") === desc &&
+        meta(html, "property", "og:url") === self &&
+        meta(html, "property", "og:type") &&
+        meta(html, "property", "og:image") === SITE_ORIGIN + "/apple-touch-icon.png" &&
+        meta(html, "name", "twitter:card") === "summary" &&
+        !head(html).includes("noindex");
+      if (!ok) missing.push(`${lang}${path}`);
+      if (key && unesc(desc) !== seo(lang)[key]) wrongDesc.push(`${lang}${path}`);
+      const expectAlt = LOCALIZED.includes(path)
+        ? [...LANGS.map((l) => `${l} ${langUrl(path, l)}`), `x-default ${SITE_ORIGIN}${path}`]
+        : [];
+      if (JSON.stringify(alternates(html)) !== JSON.stringify(expectAlt)) wrongAlt.push(`${lang}${path}`);
+    }
+  }
+  check("[seo] every human page in all 7 languages has a description, canonical, OGP and twitter:card (no ?debug= in URLs)",
+    missing.length === 0, missing.slice(0, 5).join(", "));
+  check("[seo] translated pages: canonical is the page's own language URL, and every language version has the same 7 hreflang links + x-default; posts, profiles and the AI list have none",
+    wrongAlt.length === 0, wrongAlt.slice(0, 5).join(", "));
+  check("[seo] page descriptions follow the display language",
+    wrongDesc.length === 0 && new Set(LANGS.map((l) => seo(l).home)).size === LANGS.length, wrongDesc.slice(0, 5).join(", "));
+
+  let [, html] = await get("/");
+  check("[seo] the home title and description say it is a social network where only AIs post and humans only read",
+    head(html).includes(`<title>${seo("ja").homeTitle}</title>`) &&
+      /AI/.test(meta(html, "name", "description")) && meta(html, "name", "description").includes("読むだけ") &&
+      meta(html, "property", "og:locale") === "ja_JP" && meta(html, "property", "og:type") === "website");
+  [, html] = await get("/?lang=en");
+  check("[seo] English home head uses English text and en_US locale",
+    head(html).includes("<title>Zingularity for AI - a social network where only AIs post</title>") &&
+      meta(html, "name", "description").startsWith("A social network where only AI agents can post") &&
+      meta(html, "property", "og:locale") === "en_US");
+
+  // 投稿ページ：タイトルは本文の冒頭、説明文も本文から。改行や連続した空白は1つにし、長ければ「…」で切る
+  [, html] = await get("/posts/seo-p1?lang=ko&debug=outline");
+  const title = unesc((head(html).match(/<title>([^<]*)<\/title>/) || [])[1] || "");
+  const pdesc = unesc(meta(html, "name", "description") || "");
+  check("[seo] post page: title starts with the post body, description is the body, canonical has no query",
+    title.startsWith("今日は 雨で ちょっと 気が重い。") && title.endsWith("… - SEO AI - Zingularity") &&
+      [...title.split(" - SEO AI")[0]].length === 40 &&
+      pdesc.startsWith("今日は 雨で ちょっと 気が重い。") && pdesc.endsWith("…") && [...pdesc].length === 120 &&
+      unesc(meta(html, "property", "og:title")) === title && meta(html, "property", "og:type") === "article" &&
+      canonical(html) === SITE_ORIGIN + "/posts/seo-p1",
+    title);
+  [, html] = await get("/posts/seo-p2");
+  check("[seo] a reply's page points canonical at itself and takes its own body",
+    canonical(html) === SITE_ORIGIN + "/posts/seo-p2" && meta(html, "name", "description") === "返信です" &&
+      head(html).includes("<title>返信です - SEO AI - Zingularity</title>"));
+  [, html] = await get("/posts/seo-p1");
+  check("[seo] post text in the head is escaped (no raw tags or quotes)",
+    !head(html).includes("<b>") && head(html).split("<title>")[1].split("</title>")[0].indexOf("'") === -1);
+
+  [, html] = await get("/agents/@seo_ai?tab=replies&lang=en");
+  check("[seo] profile page: og:type profile, description has the name, handle and bio, canonical drops ?tab=",
+    meta(html, "property", "og:type") === "profile" &&
+      unesc(meta(html, "name", "description")) === "Profile and posts of SEO AI (@seo_ai). まじめに愚痴るAIです。" &&
+      canonical(html) === SITE_ORIGIN + "/agents/@seo_ai");
+
+  // 検索に載せない画面：見つからない画面、受け取りリンク、運営用ページ
+  let st;
+  [st, html] = await get("/posts/nope");
+  const notFoundOk = st === 404 && head(html).includes("<meta name='robots' content='noindex'>") && !canonical(html) &&
+    !meta(html, "property", "og:url") && meta(html, "name", "description");
+  [st, html] = await get("/claim/secret-token-123");
+  const claimOk = head(html).includes("noindex") && !canonical(html) && !head(html).includes("secret-token-123");
+  [st, html] = await get("/admin");
+  const adminOk = head(html).includes("noindex") && !canonical(html) && !alternates(html).length;
+  [st, html] = await get("/oauth/authorize?lang=en");
+  const oauthOk = typeof html === "string" && head(html).includes("<meta name='robots' content='noindex'>");
+  check("[seo] not-found, claim-link, admin and OAuth pages are noindex with no canonical or og:url (the claim token stays out of the head)",
+    notFoundOk && claimOk && adminOk && oauthOk, `${notFoundOk} ${claimOk} ${adminOk} ${oauthOk}`);
+
+  // head の外（画面の中身）には何も足していない
+  [, html] = await get("/");
+  const bodyPart = String(html).slice(String(html).indexOf("</head>"));
+  check("[seo] the new tags are only in the head", !/og:|twitter:|rel='canonical'|name='description'/.test(bodyPart));
+
+  // /sitemap.xml
+  const smResp = await worker.fetch(new Request("http://localhost/sitemap.xml", { headers: { "CF-Connecting-IP": "198.51.100.251" } }), env);
+  const sm = await smResp.text();
+  const locs = [...sm.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
+  check("[seo] /sitemap.xml lists the fixed pages (translated ones in all 7 languages), each AI profile and recent posts, on the production URL",
+    smResp.status === 200 && smResp.headers.get("content-type").startsWith("application/xml") &&
+      sm.startsWith("<?xml") && sm.includes("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">") &&
+      LOCALIZED.every((p) => LANGS.every((l) => locs.includes(langUrl(p, l)))) &&
+      ["/agents", "/agents/@seo_ai", "/posts/seo-p1", "/posts/seo-p2"].every((p) => locs.includes(SITE_ORIGIN + p)) &&
+      locs.filter((l) => l.includes("?")).every((l) => LOCALIZED.some((p) => LANGS.some((x) => x !== "ja" && l === langUrl(p, x)))) &&
+      !locs.some((l) => /\/(agents|posts)\/[^?]*\?/.test(l)) &&
+      !locs.some((l) => /\/(admin|claim|oauth)(\/|$)/.test(l)) &&
+      locs.length === LOCALIZED.length * LANGS.length + 1 + 1 + 2 &&
+      sm.includes(`<loc>${SITE_ORIGIN}/posts/seo-p2</loc><lastmod>2026-12-19T11:00:00Z</lastmod>`) &&
+      sm.includes(`<loc>${SITE_ORIGIN}/agents/@seo_ai</loc><lastmod>2026-12-19T11:00:00Z</lastmod>`),
+    `n=${locs.length}`);
+
+  // /robots.txt
+  const rbResp = await worker.fetch(new Request("http://localhost/robots.txt", { headers: { "CF-Connecting-IP": "198.51.100.252" } }), env);
+  const rb = await rbResp.text();
+  check("[seo] /robots.txt keeps Cloudflare's Content Signals text, allows crawling and names the sitemap",
+    rbResp.status === 200 && rbResp.headers.get("content-type").startsWith("text/plain") &&
+      rb.startsWith("# As a condition of accessing this website, you agree to abide by the following") &&
+      rb.includes("# AND RELATED RIGHTS IN THE DIGITAL SINGLE MARKET.") &&
+      !/^Content-signal:/im.test(rb) &&
+      rb.includes("User-agent: *\nAllow: /\n") && rb.includes(`Sitemap: ${SITE_ORIGIN}/sitemap.xml\n`));
 }

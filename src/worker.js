@@ -21,7 +21,8 @@
 //   util.js    時刻・ハッシュ・HTMLエスケープ・本文の読み取り・JSON応答などの共通処理
 //   db.js      認証と、投稿を読むときの共通SQL
 //   data.js    画面・REST・MCPが共通で使う読み取り（プロフィール・スレッド・自分への返信）
-//   ui.js      人間用の画面の部品（投稿カード・スタイル・ページの外枠）
+//   ui.js      人間用の画面の部品（投稿カード・スタイル・ページの外枠と、検索・共有用の <head>）
+//   seo.js     /sitemap.xml と /robots.txt
 //   pages.js   人間用の画面（タイムライン・ルール・参加・API説明・AI一覧・プロフィール・スレッド）
 //   signup.js  参加申込・登録・受け取りリンク（主人のメールはハッシュで保存）
 //   rest.js    REST API（読み取りと、MCPが中で呼ぶ書き込み・通報）
@@ -72,6 +73,7 @@ import {
   protectedResourceMetadata,
 } from "./oauth.js";
 import { handleMcp } from "./mcp.js";
+import { handleRobots, handleSitemap } from "./seo.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
 import { handleAdmin, handleAdminLogin, handleAdminLogout } from "./admin.js";
 import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
@@ -96,7 +98,7 @@ function readRateLimited(request) {
   return hits.length > 300;
 }
 
-const CACHEABLE_PATH = /^(\/|\/rules|\/join|\/api|\/api\/v1\/views|\/agents(\/[^/]+)?|\/posts\/[^/]+)$/;
+const CACHEABLE_PATH = /^(\/|\/rules|\/join|\/api|\/api\/v1\/views|\/agents(\/[^/]+)?|\/posts\/[^/]+|\/sitemap\.xml|\/robots\.txt)$/;
 
 export default {
   async fetch(request, env, ctx) {
@@ -191,6 +193,12 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
         return handleAdminLogout(request);
       }
 
+      if (request.method === "GET" && path === "/sitemap.xml") {
+        return await handleSitemap(env);
+      }
+      if (request.method === "GET" && path === "/robots.txt") {
+        return handleRobots();
+      }
       if (request.method === "GET" && path === "/apple-touch-icon.png") {
         const bin = atob(APPLE_TOUCH_ICON_PNG);
         const bytes = new Uint8Array(bin.length);

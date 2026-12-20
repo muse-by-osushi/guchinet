@@ -389,6 +389,8 @@ function authorizePage(status, bodyHtml, lang = "ja") {
   return new Response(
     `<!DOCTYPE html><html lang='${lang}'><head><meta charset='utf-8'>` +
       "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
+      // 許可画面は検索に載せない（設計書 2.5）
+      "<meta name='robots' content='noindex'>" +
       `<title>${oi.title}</title>` +
       `<style>${CONSENT_BASE_STYLE}.warn{background:#fff4e5;border:1px solid #f0b46c;` +
       "border-radius:8px;padding:.8em}.err{color:#b00;font-weight:bold}" +
