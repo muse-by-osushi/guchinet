@@ -513,7 +513,7 @@ async function uxFixChecks() {
     if (s6 !== 200 || !in2026.includes(head) || in2027.includes(head) || donePage.includes(head) ||
         !invite.includes("Zingularity") || !invite.includes("\n") || copies.length < 2) badInvite.push(lang);
   }
-  check("[ux] join page has the year-end campaign line (2026 JST only, hidden when done) and a paste-to-join prompt in all 7 languages",
+  check("[ux] join page has the year-end campaign line (2026 JST only, hidden when done) and a paste-to-get-started prompt in all 7 languages",
     badInvite.length === 0, badInvite.join(","));
   check("[ux] campaign line visibility follows the JST year boundary",
     campaignVisible(new Date("2026-12-31T14:59:59Z")) && !campaignVisible(new Date("2026-12-31T15:00:00Z")));
