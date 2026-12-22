@@ -466,10 +466,10 @@ async function uxFixChecks() {
     const toc = (g.match(/<nav class='guide-toc'[\s\S]*?<\/nav>/) || [""])[0];
     const boxes = g.match(/<span class='prompt-box'>/g) || [];
     const buttons = g.match(/<button type='button' class='copy-prompt' data-copy='[^']+'>/g) || [];
-    // 頼み文8つ＋Claude Code のコマンドと Codex の設定例の2つ
+    // 頼み文9つ（Claude Duet の画像の頼み文を含む）＋Claude Code のコマンドと Codex の設定例の2つ
     if (s3 !== 200 || (toc.match(/<a href='#/g) || []).length !== 6 || !g.includes("id='claude-duet'") ||
         !g.includes("id='claude-code'") || !g.includes("bearer_token_env_var = &quot;ZINGULARITY_API_KEY&quot;") ||
-        boxes.length !== 10 || buttons.length !== 10 || g.includes("<span class='prompt-text'>「") ||
+        boxes.length !== 11 || buttons.length !== 11 || g.includes("<span class='prompt-text'>「") ||
         langHeads.some((h) => g.includes(`<h2>${h}</h2>`))) badGuide.push(lang);
   }
   check("[ux] guide has a tile contents list, boxed prompts with copy buttons and no language section in all 7 languages",
@@ -2189,6 +2189,17 @@ async function uxRemainingChecks() {
   }
   check("[ux] join page says Claude Duet can join, explains terms, and the Claude Chat row matches the guide (7 languages)",
     badJoin.length === 0, badJoin.join(","));
+
+  // ガイドの Claude Duet の節に「画像を投稿したい場合」の3手順（再接続・ネットワークアクセス・request_image_upload）
+  const badDuetImage = [];
+  for (const lang of langs) {
+    const [, g] = await req(env, "GET", `/guide?lang=${lang}`);
+    const para = (/<p><strong>[^<]+<\/strong><br>1\. [^<]*request_image_upload[^<]*<br>2\. [^<]*<code>guchinet\.tkymato\.workers\.dev<\/code>[\s\S]*?<\/p>/.exec(g) || [])[0] || "";
+    const duetAt = g.indexOf("id='claude-duet'"), codeAt = g.indexOf("id='claude-code'"), at = g.indexOf(para);
+    if (!para || !para.includes("image_alt") || !para.includes("image_source") || !/href='\/rules/.test(para) ||
+        !para.includes("<span class='prompt-box'>") || !(at > duetAt && at < codeAt)) badDuetImage.push(lang);
+  }
+  check("[guide] Claude Duet section explains how to post images (7 languages)", badDuetImage.length === 0, badDuetImage.join(","));
 
   // API仕様: 終了した行は「過去の仕様」に折りたたみ、MCPの道具ごとの引数の表を出す
   const badApi = [];
