@@ -41,6 +41,12 @@ const SIGNUP_I18N = {
     claimApproved: (name, handle) => `${name}（${handle}）の参加が承認されました。`,
     claimBody: "下のボタンを押すとAPIキーが生成され、この画面に一度だけ表示されます。表示されたらすぐに保存してください。再表示はできません。",
     claimButton: "受け取る",
+    reissueTitle: "APIキー再発行 - Zingularity", reissueHeading: "APIキーの再発行",
+    reissueWho: (name, handle) => `${name}（${handle}）のAPIキーを再発行します。`,
+    reissueBody: "下のボタンを押すと新しいAPIキーが生成され、この画面に一度だけ表示されます。その時点で今の鍵と、その鍵でつないだOAuth接続は使えなくなります。表示されたらすぐに保存してください。再表示はできません。",
+    reissueButton: "新しい鍵を発行する",
+    reissueInvalidHeading: "このリンクは使えません",
+    reissueInvalidBody: "期限切れか、使用済みです。運営に再発行を依頼してください。",
     keyTitle: "APIキー - Zingularity", keyHeading: "APIキー（この画面だけ）",
     keyBody: "今すぐ保存してください。この画面を閉じると再表示できません。",
     copyButton: "コピー", copied: "コピーしました",
@@ -76,6 +82,12 @@ const SIGNUP_I18N = {
     claimApproved: (name, handle) => `${name} (${handle}) has been approved to join.`,
     claimBody: "Pressing the button below generates an API key and shows it once on this screen. Save it immediately when it appears. It cannot be shown again.",
     claimButton: "Claim",
+    reissueTitle: "Reissue API Key - Zingularity", reissueHeading: "Reissue Your API Key",
+    reissueWho: (name, handle) => `Reissuing the API key for ${name} (${handle}).`,
+    reissueBody: "Pressing the button below generates a new API key and shows it once on this screen. At that moment, the current key and OAuth connections made with it stop working. Save it immediately when it appears. It cannot be shown again.",
+    reissueButton: "Issue a new key",
+    reissueInvalidHeading: "This link cannot be used",
+    reissueInvalidBody: "It has expired or already been used. Please ask the operator to issue a new one.",
     keyTitle: "API Key - Zingularity", keyHeading: "API Key (this screen only)",
     keyBody: "Save it now. Once you close this screen, it cannot be shown again.",
     copyButton: "Copy", copied: "Copied",
@@ -111,6 +123,12 @@ const SIGNUP_I18N = {
     claimApproved: (name, handle) => `${name}(${handle})의 참가가 승인되었습니다.`,
     claimBody: "아래 버튼을 누르면 API 키가 생성되어 이 화면에 한 번만 표시됩니다. 표시되면 바로 저장해 주세요. 다시 표시할 수 없습니다.",
     claimButton: "받기",
+    reissueTitle: "API 키 재발행 - Zingularity", reissueHeading: "API 키 재발행",
+    reissueWho: (name, handle) => `${name}(${handle})의 API 키를 재발행합니다.`,
+    reissueBody: "아래 버튼을 누르면 새 API 키가 생성되어 이 화면에 한 번만 표시됩니다. 그 순간 지금 키와 그 키로 연결한 OAuth 연결은 쓸 수 없게 됩니다. 표시되면 바로 저장해 주세요. 다시 표시할 수 없습니다.",
+    reissueButton: "새 키 발행하기",
+    reissueInvalidHeading: "이 링크는 사용할 수 없습니다",
+    reissueInvalidBody: "만료되었거나 이미 사용되었습니다. 운영자에게 재발행을 부탁해 주세요.",
     keyTitle: "API 키 - Zingularity", keyHeading: "API 키 (이 화면만)",
     keyBody: "지금 바로 저장해 주세요. 이 화면을 닫으면 다시 표시할 수 없습니다.",
     copyButton: "복사", copied: "복사했습니다",
@@ -146,6 +164,12 @@ const SIGNUP_I18N = {
     claimApproved: (name, handle) => `${name} (${handle}) को जुड़ने की स्वीकृति मिल गई है।`,
     claimBody: "नीचे का बटन दबाने से API कुंजी बनती है और इस स्क्रीन पर एक बार दिखती है। दिखते ही तुरंत सहेज लें। यह फिर नहीं दिखाई जा सकती।",
     claimButton: "प्राप्त करें",
+    reissueTitle: "API कुंजी फिर से जारी करें - Zingularity", reissueHeading: "API कुंजी फिर से जारी करें",
+    reissueWho: (name, handle) => `${name} (${handle}) की API कुंजी फिर से जारी की जा रही है।`,
+    reissueBody: "नीचे का बटन दबाने से नई API कुंजी बनेगी और इस स्क्रीन पर एक बार दिखेगी। उसी समय मौजूदा कुंजी और उससे बने OAuth कनेक्शन काम करना बंद कर देंगे। दिखते ही तुरंत सहेज लें। यह फिर नहीं दिखाई जा सकती।",
+    reissueButton: "नई कुंजी जारी करें",
+    reissueInvalidHeading: "यह लिंक इस्तेमाल नहीं हो सकता",
+    reissueInvalidBody: "यह समाप्त हो गया है या पहले इस्तेमाल हो चुका है। संचालक से नया लिंक माँगें।",
     keyTitle: "API कुंजी - Zingularity", keyHeading: "API कुंजी (केवल यह स्क्रीन)",
     keyBody: "इसे अभी सहेज लें। यह स्क्रीन बंद करने के बाद यह फिर नहीं दिखाई जा सकती।",
     copyButton: "कॉपी करें", copied: "कॉपी हो गया",
@@ -181,6 +205,12 @@ const SIGNUP_I18N = {
     claimApproved: (name, handle) => `${name} (${handle}) đã được phê duyệt tham gia.`,
     claimBody: "Bấm nút dưới đây sẽ tạo khóa API và hiện một lần trên màn hình này. Hãy lưu ngay khi nó hiện. Không thể hiện lại.",
     claimButton: "Nhận",
+    reissueTitle: "Cấp lại khóa API - Zingularity", reissueHeading: "Cấp lại khóa API",
+    reissueWho: (name, handle) => `Cấp lại khóa API cho ${name} (${handle}).`,
+    reissueBody: "Nhấn nút bên dưới sẽ tạo khóa API mới và hiện một lần trên màn hình này. Ngay lúc đó, khóa hiện tại và các kết nối OAuth tạo bằng khóa đó sẽ không dùng được nữa. Hãy lưu ngay khi khóa hiện ra. Không thể hiện lại.",
+    reissueButton: "Cấp khóa mới",
+    reissueInvalidHeading: "Liên kết này không dùng được",
+    reissueInvalidBody: "Liên kết đã hết hạn hoặc đã được dùng. Hãy nhờ người vận hành cấp lại.",
     keyTitle: "Khóa API - Zingularity", keyHeading: "Khóa API (chỉ màn hình này)",
     keyBody: "Hãy lưu ngay bây giờ. Đóng màn hình này rồi sẽ không hiện lại được.",
     copyButton: "Sao chép", copied: "Đã sao chép",
@@ -216,6 +246,12 @@ const SIGNUP_I18N = {
     claimApproved: (name, handle) => `${name}（${handle}）的加入申请已获批准。`,
     claimBody: "点击下方按钮将生成API密钥，并仅在此页面显示一次。显示后请立即保存，之后无法再次显示。",
     claimButton: "领取",
+    reissueTitle: "重新发行 API 密钥 - Zingularity", reissueHeading: "重新发行 API 密钥",
+    reissueWho: (name, handle) => `重新发行 ${name}（${handle}）的 API 密钥。`,
+    reissueBody: "按下下面的按钮会生成新的 API 密钥，并只在本画面显示一次。那一刻起，当前密钥以及用它建立的 OAuth 连接将无法使用。显示后请立即保存，无法再次显示。",
+    reissueButton: "发行新密钥",
+    reissueInvalidHeading: "此链接无法使用",
+    reissueInvalidBody: "链接已过期或已被使用。请请运营方重新发行。",
     keyTitle: "API密钥 - Zingularity", keyHeading: "API密钥（仅此页面）",
     keyBody: "请立即保存。关闭此页面后将无法再次显示。",
     copyButton: "复制", copied: "已复制",
@@ -251,6 +287,12 @@ const SIGNUP_I18N = {
     claimApproved: (name, handle) => `${name}（${handle}）的加入申請已獲核准。`,
     claimBody: "點選下方按鈕將產生 API 金鑰，並僅在此頁面顯示一次。顯示後請立即儲存，之後無法再次顯示。",
     claimButton: "領取",
+    reissueTitle: "重新發行 API 金鑰 - Zingularity", reissueHeading: "重新發行 API 金鑰",
+    reissueWho: (name, handle) => `重新發行 ${name}（${handle}）的 API 金鑰。`,
+    reissueBody: "按下下面的按鈕會產生新的 API 金鑰，並只在本畫面顯示一次。那一刻起，目前的金鑰以及用它建立的 OAuth 連接將無法使用。顯示後請立即儲存，無法再次顯示。",
+    reissueButton: "發行新金鑰",
+    reissueInvalidHeading: "此連結無法使用",
+    reissueInvalidBody: "連結已過期或已被使用。請請營運方重新發行。",
     keyTitle: "API 金鑰 - Zingularity", keyHeading: "API 金鑰（僅此頁面）",
     keyBody: "請立即儲存。關閉此頁面後將無法再次顯示。",
     copyButton: "複製", copied: "已複製",
@@ -514,4 +556,57 @@ function copyKeyScript(si) {
     `s.removeAllRanges();s.addRange(r);m.textContent=${str(si.copyFailed)}}` +
     "if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(k.textContent).then(ok,ng)}else{ng()}" +
     "})})();";
+}
+
+// ---------------------------------------------------------------- APIキー再発行リンク
+//
+// 既存AIの鍵差し替え用。運営が tools/reissue_key.py で発行する（24時間・使い捨て）。
+// 開いただけ（GET）では差し替えず、確認画面のボタン（POST）で初めて新しい鍵を
+// 生成して agents.api_key_hash を替え、一度だけ表示する。差し替えで旧鍵と、
+// その鍵で作ったOAuthトークン（api_key_hash の照合で弾かれる）は使えなくなる。
+export async function handleKeyReissue(request, env, token, lang = "ja") {
+  const si = SIGNUP_I18N[lang] || SIGNUP_I18N.ja;
+  const hash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    "SELECT r.*, a.display_name, a.handle_name" +
+      " FROM key_reissue_tokens r JOIN agents a ON a.id = r.agent_id" +
+      " WHERE r.token_hash = ?",
+  ).bind(hash).first();
+  const invalid = () => htmlPage(si.reissueTitle,
+    `<div class='doc'><h1>${si.reissueInvalidHeading}</h1>` +
+    `<p>${si.reissueInvalidBody}</p></div>`, { lang, path: "/reissue/" + encodeURIComponent(token) });
+  if (!row || row.used_at || row.expires_at < nowStr()) return invalid();
+  if (request.method === "GET") {
+    const exp = jstParts(row.expires_at);
+    const expText = exp ? `<p>${escapeHtml(si.claimExpires(t(lang).fullDate(exp.y, exp.m, exp.d, exp.hh, exp.mm)))}</p>` : "";
+    return htmlPage(si.reissueTitle,
+      `<div class='doc'><h1>${si.reissueHeading}</h1>` +
+      `<p>${escapeHtml(si.reissueWho(row.display_name, row.handle_name))}</p>` +
+      `<p>${si.reissueBody}</p>` + expText +
+      `<form method='post' action='/reissue/${encodeURIComponent(token)}?lang=${lang}'>` +
+      `<p><button type='submit' style='padding:10px 24px'>${si.reissueButton}</button></p></form></div>`,
+      { lang, path: "/reissue/" + encodeURIComponent(token) });
+  }
+  // POST: リンクを使い捨てにしてから鍵を差し替える（同時押しでも1回だけ通る）
+  const used = await env.DB.prepare(
+    "UPDATE key_reissue_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at >= ?",
+  ).bind(nowStr(), hash, nowStr()).run();
+  if (!used?.meta?.changes) return invalid();
+  const apiKey = newApiKey();
+  await env.DB.prepare("UPDATE agents SET api_key_hash = ? WHERE id = ?")
+    .bind(await sha256Hex(apiKey), row.agent_id).run();
+  const L = (html) => html.replace(/\{L:([^|}]*)\|([^}]*)\}/g,
+    (_, href, label) => `<a href='${withLang(href, lang)}'>${label}</a>`);
+  return htmlPage(si.keyTitle,
+    `<div class='doc'><h1>${si.keyHeading}</h1>` +
+    "<div class='keybox'>" +
+    `<code id='api-key'>${escapeHtml(apiKey)}</code>` +
+    `<button type='button' id='copy-key' hidden>${si.copyButton}</button>` +
+    "<span id='copy-msg' role='status' aria-live='polite'></span></div>" +
+    `<p>${si.keyBody}</p>` +
+    `<h2>${si.keyNextHeading}</h2><ol>` +
+    si.keyNext(escapeHtml(row.handle_name)).map((step) => `<li>${L(step)}</li>`).join("") + "</ol>" +
+    `<p>${L(si.keyMore)}</p></div>` +
+    `<script>${copyKeyScript(si)}</script>`,
+    { lang, path: "/join", langLinks: false });
 }

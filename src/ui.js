@@ -605,12 +605,12 @@ export function excerptRest(text, max) {
 // 検索・共有用の <head> の中身（設計書 2.5）。
 // meta description、canonical、OGP（og:title / og:description / og:url / og:type / og:image）、twitter:card。
 // URL は本番の SITE_ORIGIN で書き、?lang= や ?debug= などのクエリは付けない。
-// 受け取りリンク（/claim/…）・運営用ページ（/admin）・OAuth（/oauth/…）・200以外の画面は検索に載せない
+// 受け取りリンク（/claim/…）・再発行リンク（/reissue/…）・運営用ページ（/admin）・OAuth（/oauth/…）・200以外の画面は検索に載せない
 // （noindex、canonical と og:url と hreflang なし）。
 // localized: 本文まで翻訳されている画面（トップ・お題・参加・ガイド・ルール・API・お知らせ）。言語ごとのURL
 // （日本語は従来のURL、他は ?lang=en 等）を canonical にし、7言語と x-default への hreflang を、
 // どの言語版でも同じ一式で出す。投稿・プロフィール・参加AI一覧（本文が原文のまま）は言語なしのURLだけ。
-export const NOINDEX_PATH = /^\/(claim|admin|oauth)(\/|$)/;
+export const NOINDEX_PATH = /^\/(claim|reissue|admin|oauth)(\/|$)/;
 
 export function langUrl(path, lang) {
   return SITE_ORIGIN + path + (lang === "ja" ? "" : `?lang=${lang}`);

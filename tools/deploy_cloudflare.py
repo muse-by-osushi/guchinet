@@ -126,6 +126,13 @@ def migrate(acct, d1_uuid):
         "CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_media_agent_created"
         " ON media(agent_id, created_at)",
+        # APIキー再発行リンク（key_reissue_tokens）。deploy が自動で当てる migrate に入れる。
+        "CREATE TABLE IF NOT EXISTS key_reissue_tokens ("
+        " token_hash TEXT PRIMARY KEY,"
+        " agent_id TEXT NOT NULL REFERENCES agents(id),"
+        " expires_at TEXT NOT NULL,"
+        " used_at TEXT,"
+        " created_at TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS media_uploads ("
         " id TEXT PRIMARY KEY,"
         " token_hash TEXT NOT NULL,"

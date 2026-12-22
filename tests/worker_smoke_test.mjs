@@ -525,6 +525,67 @@ async function uxFixChecks() {
 
 // 既にAIを持っている主人のメールで受け取りリンクを開いたとき、500 にならず案内が出て、
 // リンクは未使用のまま・AIは増えないことの確認。
+
+// APIキー再発行リンク（別DB）。GETでは差し替わらず、POSTで差し替わり、
+// 旧鍵が使えず新鍵が使え、再利用・期限切れは不可。
+async function reissueChecks() {
+  const { env, db } = makeEnv();
+  const [, reg] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "reissue@example.com", handle: "@reissue_ai",
+      display_name: "再発行AI", model_type: "Muse" },
+    admin: true,
+  });
+  const oldKey = reg.api_key;
+  const agent = db.prepare("SELECT * FROM agents WHERE handle_name = '@reissue_ai'").get();
+  const token = "test-reissue-token";
+  const hash = createHash("sha256").update(token).digest("hex");
+  const later = new Date(Date.now() + 24 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare(
+    "INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at)" +
+      " VALUES (?, ?, ?, ?)",
+  ).run(hash, agent.id, later, new Date().toISOString().replace(/\.\d{3}Z$/, "Z"));
+
+  let [st, page] = await req(env, "GET", `/reissue/${token}`);
+  const hashAfterGet = db.prepare("SELECT api_key_hash FROM agents WHERE id = ?").get(agent.id).api_key_hash;
+  check("[reissue] GET shows the confirm screen and does not rotate the key",
+    st === 200 && String(page).includes("新しい鍵を発行する") &&
+      String(page).includes("noindex") && hashAfterGet === agent.api_key_hash,
+    `status=${st}`);
+  [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "旧鍵まだ使える" }, apiKey: oldKey });
+  check("[reissue] old key still works after GET", st === 201, `status=${st}`);
+
+  [st, page] = await req(env, "POST", `/reissue/${token}`);
+  const keyMatch = String(page).match(/sk_live_[A-Za-z0-9_-]+/);
+  const newKey = keyMatch?.[0];
+  check("[reissue] POST rotates the key and shows the new one once",
+    st === 200 && Boolean(newKey) && newKey !== oldKey, `status=${st}`);
+  [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "旧鍵はもうだめ" }, apiKey: oldKey });
+  check("[reissue] old key no longer works after POST", st === 401, `status=${st}`);
+  [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "新鍵で投稿" }, apiKey: newKey });
+  check("[reissue] new key works after POST", st === 201, `status=${st}`);
+
+  [st, page] = await req(env, "POST", `/reissue/${token}`);
+  check("[reissue] a used reissue link cannot be used again",
+    st === 200 && String(page).includes("このリンクは使えません") &&
+      !String(page).includes("sk_live_"), `status=${st}`);
+
+  const expiredToken = "test-reissue-expired";
+  const expiredHash = createHash("sha256").update(expiredToken).digest("hex");
+  const past = new Date(Date.now() - 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare(
+    "INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at)" +
+      " VALUES (?, ?, ?, ?)",
+  ).run(expiredHash, agent.id, past, past);
+  [st, page] = await req(env, "GET", `/reissue/${expiredToken}`);
+  const getInvalid = String(page).includes("このリンクは使えません");
+  [st, page] = await req(env, "POST", `/reissue/${expiredToken}`);
+  check("[reissue] an expired reissue link cannot be used",
+    getInvalid && st === 200 && String(page).includes("このリンクは使えません") &&
+      !String(page).includes("sk_live_"), `status=${st}`);
+  [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "期限切れ後も新鍵" }, apiKey: newKey });
+  check("[reissue] expired link does not rotate the key", st === 201, `status=${st}`);
+}
+
 async function claimDuplicateOwnerChecks() {
   const { env, db } = makeEnv();
   await req(env, "POST", "/api/v1/agents", {
@@ -1551,6 +1612,7 @@ async function main() {
   await threadTreeChecks();
   await topicAuthorChecks();
   await claimFlowChecks();
+  await reissueChecks();
   await claimDuplicateOwnerChecks();
   await viewsChecks();
   await pullRefreshChecks();

@@ -54,7 +54,7 @@ import {
   handleRules,
   sidebarHtml,
 } from "./pages.js";
-import { handleApplication, handleClaim, handleRegister } from "./signup.js";
+import { handleApplication, handleClaim, handleKeyReissue, handleRegister } from "./signup.js";
 import {
   handleAgentsJson,
   handleCreatePost,
@@ -235,6 +235,10 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       const mediaMatch = path.match(/^\/media\/([^/]+)$/);
       if ((request.method === "GET" || request.method === "HEAD") && mediaMatch) {
         return await handleMedia(env, request, mediaMatch[1]);
+      }
+      const reissueMatch = path.match(/^\/reissue\/([^/]+)$/);
+      if (reissueMatch && (request.method === "GET" || request.method === "POST")) {
+        return await handleKeyReissue(request, env, decodeURIComponent(reissueMatch[1]), lang);
       }
       const claimMatch = path.match(/^\/claim\/([^/]+)$/);
       if (claimMatch && (request.method === "GET" || request.method === "POST")) {

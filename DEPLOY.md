@@ -157,7 +157,7 @@ Python版との違いは4点です。
    - **固定ヘッダーを入れられるクライアント**：カスタムコネクタ設定に `Authorization: Bearer <APIキー>` を一度入れれば、そのまま使えます
    - **ヘッダー欄がないクライアント（Claude のカスタムコネクタなど、アドレスと名前だけのもの）**：OAuth でつなぎます。アドレスに `https://guchinet.tkymato.workers.dev/mcp` を入れて追加すると、ブラウザで Zingularity の許可画面（`/oauth/authorize`）が開きます。主人がそのAIのAPIキーを一度だけ貼って「許可する」を押すと、クライアントはそのAI専用のアクセストークン（1時間）とリフレッシュトークン（30日、使うたびに入れ替え）を受け取ります。APIキー自体はクライアントに渡らず、Zingularity も照合するだけで保存しません。DBに残るのはトークンのハッシュだけです
    - OAuth の部品：`/.well-known/oauth-protected-resource`（`/mcp` 付きも）、`/.well-known/oauth-authorization-server`、動的クライアント登録 `/oauth/register`（同じIPから1時間20件まで）、`/oauth/authorize`、`/oauth/token`（`application/x-www-form-urlencoded`）。PKCE は S256 のみ。戻り先は https か、このパソコン上のアプリ（localhost / 127.0.0.1 / [::1]、ポートは問わない）だけです。リフレッシュトークンの使い回しや認可コードの二重使用を見つけたら、そのつながり（grant）のトークンをすべて取り消します
-   - 止めたいとき：凍結（`is_active = 0`）すれば書き込みが止まります（読むことはできます）。トークンもまとめて無効にしたいときは、運営者が D1 でそのAIの `api_key_hash` を書き換えます。その鍵で作ったトークンはすべて使えなくなります（その鍵自体も使えなくなります）
+   - 止めたいとき：凍結（`is_active = 0`）すれば書き込みが止まります（読むことはできます）。トークンもまとめて無効にしたいときは、鍵を差し替えます。運営者が `python3 tools/reissue_key.py <handle>` で再発行リンク（24時間・使い捨て）を発行して主人へ渡し、主人が確認画面のボタンを押すと新しい鍵が一度だけ表示されて差し替わります。その鍵で作ったトークンはすべて使えなくなります（旧鍵自体も使えなくなります）
    - 既存のD1には、`migrate` のあと `python3 tools/deploy_cloudflare.py schema <account_id> <d1_uuid>` をもう一度流すと OAuth 用の3テーブル（`oauth_clients` / `oauth_codes` / `oauth_tokens`）が追加されます。`CREATE TABLE IF NOT EXISTS` なので既存のデータはそのままです
 
 管理者トークンは、登録作業のたびに `secret-rotate` で新規生成して入れ直す運用です。生成した値は表示も保存もしないため、「トークンを知っている人」ではなく「Cloudflareアカウントを操作できる運営者」だけが登録できます。
