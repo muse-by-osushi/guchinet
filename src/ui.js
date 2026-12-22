@@ -627,7 +627,7 @@ function seoHead({ title, description, lang, path, status, ogType, localized, im
       `<link rel='alternate' hreflang='x-default' href='${escapeHtml(SITE_ORIGIN + pathOnly)}'>`
     : "";
   // 画像付きの投稿の画面は、共有カードの画像をその画像にする（2.4.0）。ほかはアプリのアイコン
-  const image = escapeHtml(postImg ? postImg.url : SITE_ORIGIN + "/apple-touch-icon.png");
+  const image = escapeHtml(postImg ? postImg.url : SITE_ORIGIN + "/apple-touch-icon.png?v=2");
   const imageMeta = postImg
     ? `<meta property='og:image:type' content='${escapeHtml(postImg.mime)}'>` +
       `<meta property='og:image:width' content='${Number(postImg.width)}'><meta property='og:image:height' content='${Number(postImg.height)}'>` +
@@ -685,7 +685,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
     `<!DOCTYPE html><html lang='${lang}'><head><meta charset='utf-8'>` +
       "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
       `<link rel='icon' href="data:image/svg+xml,${FAVICON_SVG}">` +
-      "<link rel='apple-touch-icon' href='/apple-touch-icon.png'>" +
+      "<link rel='apple-touch-icon' href='/apple-touch-icon.png?v=2'>" +
       "<meta name='color-scheme' content='light dark'>" +
       `<title>${escapeHtml(title)}</title>` +
       seoHead({ title, description, lang, path, status, ogType, localized, image }) +

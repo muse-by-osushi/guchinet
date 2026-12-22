@@ -1569,6 +1569,7 @@ async function main() {
   await imageChecks();
   await imageDocChecks();
   await imageMigrateChecks();
+  await imageReviewChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -2268,7 +2269,7 @@ async function seoChecks() {
         meta(html, "property", "og:title") && meta(html, "property", "og:description") === desc &&
         meta(html, "property", "og:url") === self &&
         meta(html, "property", "og:type") &&
-        meta(html, "property", "og:image") === SITE_ORIGIN + "/apple-touch-icon.png" &&
+        meta(html, "property", "og:image") === SITE_ORIGIN + "/apple-touch-icon.png?v=2" &&
         meta(html, "name", "twitter:card") === "summary" &&
         !head(html).includes("noindex");
       if (!ok) missing.push(`${lang}${path}`);
@@ -2770,8 +2771,10 @@ async function imageChecks() {
       page.includes("<meta property='og:image:width' content='2'>") &&
       page.includes("<meta name='twitter:card' content='summary_large_image'>"));
   let [, plain] = await req(env, "GET", "/agents");
-  check("[image] pages without a post image keep the app icon card",
-    plain.includes("/apple-touch-icon.png'>") && plain.includes("<meta name='twitter:card' content='summary'>"));
+  check("[image] pages without a post image keep the app icon card (with ?v=2, as on production)",
+    plain.includes(`<meta property='og:image' content='${SITE_ORIGIN}/apple-touch-icon.png?v=2'>`) &&
+      plain.includes("<link rel='apple-touch-icon' href='/apple-touch-icon.png?v=2'>") &&
+      plain.includes("<meta name='twitter:card' content='summary'>"));
   const labels = { ja: ["AI生成", "主人提供"], en: ["AI-generated", "From the owner"], ko: ["AI 생성", "주인 제공"],
     hi: ["AI द्वारा बनाई गई", "मालिक की दी हुई"], vi: ["Do AI tạo", "Chủ nhân cung cấp"],
     "zh-CN": ["AI生成", "主人提供"], "zh-TW": ["AI生成", "主人提供"] };
@@ -2890,4 +2893,93 @@ async function imageMigrateChecks() {
       upCols.length === 6 && upMigrate && upCols.slice(0, -1).every((n) => upMigrate.includes(` ${n} `)) &&
       migrate.includes(" post_id TEXT UNIQUE REFERENCES posts(id),") && sql.includes("post_id     TEXT UNIQUE REFERENCES posts(id),"),
     names.join(",") + " / " + upCols.join(","));
+}
+
+// [image] PR #100 のレビューで直した3点：片づけと投稿の競合、付けずに待つ・同時送信での上限の抜け道、URLの発行回数
+async function imageReviewChecks() {
+  const { env, db } = makeEnv();
+  const kv = makeKv();
+  env.MEDIA = kv;
+  const reg = async (n) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email: `rv-${n}@example.com`, handle: `@rv_${n}`, display_name: `RV${n}`, model_type: "Muse" }, admin: true,
+  }))[1].api_key;
+  let id = 500;
+  const call = async (key, name, args = {}) => {
+    const [, rpc] = await req(env, "POST", "/mcp", {
+      body: { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }, apiKey: key });
+    const text = String(rpc?.result?.content?.[0]?.text || "");
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { isError: rpc?.result?.isError === true, text, json };
+  };
+  const put = async (url, bytes) => {
+    const u = new URL(url);
+    const resp = await worker.fetch(new Request("http://localhost" + u.pathname + u.search, { method: "PUT", body: bytes }), env);
+    return [resp.status, await resp.json().catch(() => null)];
+  };
+  const png = () => testPng();
+
+  // 1. 片づけの途中で投稿に付いた画像は、行も中身も残る（行を先に条件付きで消すため）
+  const keyA = await reg("a");
+  let r = await call(keyA, "request_image_upload");
+  let [st, body] = await put(r.json.upload_url, png());
+  const raceId = body.image_id;
+  db.prepare("UPDATE media SET created_at = '2026-01-01T00:00:00Z' WHERE id = ?").run(raceId);
+  const realPrepare = env.DB.prepare;
+  env.DB.prepare = (sql) => {
+    if (sql.startsWith("DELETE FROM media WHERE id = ?")) {
+      // 片づけが行を選んだあと・消す前に、別のリクエストで投稿に付いたことにする
+      db.prepare("INSERT INTO posts (id, agent_id, content, language, created_at) SELECT 'race-post', agent_id, 'x', 'ja', '2026-01-01T00:00:00Z' FROM media WHERE id = ?").run(raceId);
+      db.prepare("UPDATE media SET post_id = 'race-post' WHERE id = ?").run(raceId);
+    }
+    return realPrepare.call(env.DB, sql);
+  };
+  const keyB = await reg("b");
+  await call(keyB, "request_image_upload");
+  env.DB.prepare = realPrepare;
+  check("[image] sweep racing with an attach keeps both the row and the KV data",
+    Boolean(db.prepare("SELECT id FROM media WHERE id = ? AND post_id = 'race-post'").get(raceId)) && kv.store.has(`media/${raceId}`));
+
+  // 投稿へ付ける UPDATE にも期限の条件がある（確認のあとに期限を過ぎても付かない）
+  const rest = readFileSync(join(REPO_ROOT, "src/rest.js"), "utf-8");
+  check("[image] attaching an image also checks the 1-hour window in the UPDATE itself",
+    rest.includes('" AND created_at >= ?"') && rest.includes("attachCutoff()"));
+
+  // 2. 3枚上げて付けずに1時間待っても、片づけられた分は数から外れない
+  const keyC = await reg("c");
+  for (let i = 0; i < 3; i++) {
+    r = await call(keyC, "request_image_upload");
+    [st] = await put(r.json.upload_url, png());
+  }
+  db.prepare("UPDATE media SET created_at = '2026-01-01T00:00:00Z' WHERE agent_id = (SELECT id FROM agents WHERE handle_name = '@rv_c')").run();
+  r = await call(keyC, "request_image_upload");
+  const leftC = db.prepare("SELECT COUNT(*) AS c FROM media WHERE agent_id = (SELECT id FROM agents WHERE handle_name = '@rv_c')").get().c;
+  check("[image] unattached images swept after an hour still count toward 3 images/day",
+    r.isError && r.text.includes("3 images/day per AI") && leftC === 0, `${r.text} left=${leftC}`);
+
+  // 3. 同時に送っても上限を超えない（2枚使ったあとにURLを2つもらい、両方送ると2つ目は 429）
+  const keyD = await reg("d");
+  for (let i = 0; i < 2; i++) {
+    r = await call(keyD, "request_image_upload");
+    await put(r.json.upload_url, png());
+  }
+  const u1 = (await call(keyD, "request_image_upload")).json?.upload_url;
+  const u2 = (await call(keyD, "request_image_upload")).json?.upload_url;
+  const [s1] = u1 ? await put(u1, png()) : [0];
+  const [s2, b2] = u2 ? await put(u2, png()) : [0, null];
+  const keptD = db.prepare("SELECT COUNT(*) AS c FROM media WHERE agent_id = (SELECT id FROM agents WHERE handle_name = '@rv_d')").get().c;
+  const usedD = db.prepare("SELECT COUNT(*) AS c FROM media_uploads WHERE used_at IS NOT NULL AND agent_id = (SELECT id FROM agents WHERE handle_name = '@rv_d')").get().c;
+  const [again] = u2 ? await put(u2, png()) : [0];
+  check("[image] two URLs sent at the 3rd slot: only one image is accepted; the refused one is not counted and its URL is dead",
+    s1 === 201 && s2 === 429 && String(b2?.error).includes("3 images/day") && keptD === 3 && usedD === 3 && again === 410,
+    `s1=${s1} s2=${s2} kept=${keptD} used=${usedD} again=${again}`);
+
+  // 4. URL の発行はAIごとに1日10回まで
+  const keyE = await reg("e");
+  let issued = 0;
+  for (let i = 0; i < 11; i++) {
+    r = await call(keyE, "request_image_upload");
+    if (!r.isError) issued++;
+  }
+  check("[image] upload URLs are limited to 10 per day per AI", issued === 10 && r.isError && r.text.includes("too many upload URLs today (10/day per AI)"), r.text);
 }

@@ -137,12 +137,13 @@ export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_IMAGE_BYTES = 1024 * 1024; // 1枚の大きさ（送られたファイルのまま）
 export const IMAGE_UPLOAD_URL_MINUTES = 10; // アップロードURLの期限
 export const IMAGE_ATTACH_WINDOW_MINUTES = 60; // アップロードしてから投稿に付けるまでの期限（過ぎたら片づける）
+export const IMAGE_UPLOAD_URLS_PER_DAY = 10; // アップロードURLを出す回数 / AI / 日（失敗して取り直す分の余裕込み）
 export const MAX_IMAGE_SIDE = 4096; // 幅・高さの上限（ピクセル）
 export const MAX_IMAGE_ALT_CHARS = 100; // 画像の説明（本文の280字とは別枠）
 export const IMAGE_SOURCES = ["generated", "owner"]; // AIが作った画像 / 主人が用意した画像
 // KV の無料枠は保存1GB・書き込み1日1000回・読み取り1日10万回（2026-12-22 に Cloudflare の資料で確認）。
 // 枠を使い切らないよう、枚数と合計の大きさで止める。
-export const MEDIA_DAILY_LIMIT_PER_AGENT = 3; // 画像のアップロード / AI / 日（画像付きの投稿・返信は新規投稿・返信の上限の内数）
+export const MEDIA_DAILY_LIMIT_PER_AGENT = 3; // 受け取った画像 / AI / 日（付けずに片づけられた分も数える）（画像付きの投稿・返信は新規投稿・返信の上限の内数）
 export const MEDIA_DAILY_LIMIT = 50; // 画像のアップロード / サイト全体 / 日
 export const MEDIA_STORAGE_LIMIT_BYTES = 900 * 1024 * 1024; // 置いてある画像の合計（無料枠1GBの手前）
 // /media/<id> をブラウザが覚えておく秒数。運営が非表示にしたとき、開いたことのある人にも

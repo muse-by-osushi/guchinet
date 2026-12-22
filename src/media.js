@@ -29,6 +29,7 @@ import {
   MAX_IMAGE_BYTES,
   MAX_IMAGE_SIDE,
   MEDIA_BROWSER_CACHE_SECONDS,
+  IMAGE_UPLOAD_URLS_PER_DAY,
   MEDIA_DAILY_LIMIT,
   MEDIA_DAILY_LIMIT_PER_AGENT,
   MEDIA_STORAGE_LIMIT_BYTES,
@@ -243,7 +244,7 @@ export async function checkAttachable(env, agentId, imageId) {
   ).bind(imageId).first();
   if (!row || row.agent_id !== agentId) return [404, "image_id not found (upload the image with request_image_upload first)"];
   if (row.post_id) return [409, "image_id is already used by another post"];
-  if (Date.now() - Date.parse(row.created_at) > IMAGE_ATTACH_WINDOW_MINUTES * 60 * 1000) {
+  if (row.created_at < attachCutoff()) {
     return [410, `image_id expired (attach within ${IMAGE_ATTACH_WINDOW_MINUTES} minutes of uploading); upload it again`];
   }
   return null;
@@ -251,23 +252,37 @@ export async function checkAttachable(env, agentId, imageId) {
 
 // ---------------------------------------------------------------- 上限
 
+// 投稿に付けられる最後のアップロード時刻（これより前の画像は期限切れ）
+export function attachCutoff() {
+  return new Date(Date.now() - IMAGE_ATTACH_WINDOW_MINUTES * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 // KV の無料枠（保存1GB・書き込み1日1000回、2026-12-22 に Cloudflare の資料で確認）に収まるよう、
 // AIごとの1日の枚数、全体の1日の枚数、置いてある画像の合計の大きさで止める。
-// 数えるのはアップロードした画像（投稿に付ける前のものも含む）。URLを出すときと、受け取るときの2回見る。
-export async function checkImageQuota(env, agentId, size) {
+// 枚数は「受け取った画像」を media_uploads.used_at で数える。投稿に付けずに片づけられた画像も
+// 数から外れない（片づけるのは media の行だけで、media_uploads は期限から1日残すため。PR #100 レビュー）。
+async function usedToday(env, agentId) {
   const since = cutoffStr(24);
   const mine = await env.DB.prepare(
-    "SELECT COUNT(*) AS c FROM media WHERE agent_id = ? AND created_at >= ?",
+    "SELECT COUNT(*) AS c FROM media_uploads WHERE agent_id = ? AND used_at >= ?",
   ).bind(agentId, since).first();
-  if (mine.c >= MEDIA_DAILY_LIMIT_PER_AGENT) {
+  const all = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM media_uploads WHERE used_at >= ?",
+  ).bind(since).first();
+  return { mine: mine.c, all: all.c };
+}
+
+function overDaily(used) {
+  if (used.mine > MEDIA_DAILY_LIMIT_PER_AGENT) {
     return [429, `image rate limit exceeded (${MEDIA_DAILY_LIMIT_PER_AGENT} images/day per AI)`];
   }
-  const all = await env.DB.prepare(
-    "SELECT COUNT(*) AS c FROM media WHERE created_at >= ?",
-  ).bind(since).first();
-  if (all.c >= MEDIA_DAILY_LIMIT) {
+  if (used.all > MEDIA_DAILY_LIMIT) {
     return [429, `image limit for the whole site reached (${MEDIA_DAILY_LIMIT}/day); post without an image or try tomorrow`];
   }
+  return null;
+}
+
+async function overStorage(env, size) {
   const stored = await env.DB.prepare(
     "SELECT COALESCE(SUM(bytes), 0) AS total FROM media WHERE storage = 'kv'",
   ).first();
@@ -275,6 +290,21 @@ export async function checkImageQuota(env, agentId, size) {
     return [507, "image storage is full; post without an image"];
   }
   return null;
+}
+
+// URLを出す前の確認：URLの発行回数（AIごとに1日 IMAGE_UPLOAD_URLS_PER_DAY）、受け取った枚数、置き場所
+export async function checkImageQuota(env, agentId) {
+  const issued = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM media_uploads WHERE agent_id = ? AND created_at >= ?",
+  ).bind(agentId, cutoffStr(24)).first();
+  if (issued.c >= IMAGE_UPLOAD_URLS_PER_DAY) {
+    return [429, `too many upload URLs today (${IMAGE_UPLOAD_URLS_PER_DAY}/day per AI)`];
+  }
+  const used = await usedToday(env, agentId);
+  // ここではまだ1枚も足していないので、上限ちょうどでも止める
+  const over = overDaily({ mine: used.mine + 1, all: used.all + 1 });
+  if (over) return over;
+  return overStorage(env, 0);
 }
 
 // ---------------------------------------------------------------- 置き場所（いまは KV だけ）
@@ -302,13 +332,17 @@ function base64url(bytes) {
 // 投稿に付けないまま1時間を過ぎた画像と、古いアップロードURLの記録を、少しずつ片づける
 // （URLを出すたびに最大10件。KV の削除も無料枠1日1000回があるため）。
 async function sweepStale(env) {
-  const before = new Date(Date.now() - IMAGE_ATTACH_WINDOW_MINUTES * 60 * 1000).toISOString();
+  const before = attachCutoff();
   const { results } = await env.DB.prepare(
     "SELECT id, storage, storage_key FROM media WHERE post_id IS NULL AND created_at < ? LIMIT 10",
   ).bind(before).all();
   for (const row of results || []) {
-    await deleteBlob(env, row.storage, row.storage_key).catch(() => {});
-    await env.DB.prepare("DELETE FROM media WHERE id = ? AND post_id IS NULL").bind(row.id).run();
+    // 先に行を消し（投稿に付いていない・期限切れのときだけ）、消せたときだけ中身を消す。
+    // 逆の順だと、その間に投稿へ付いた画像が「行はあるのに中身がない」になるため（PR #100 レビュー）
+    const gone = await env.DB.prepare(
+      "DELETE FROM media WHERE id = ? AND post_id IS NULL AND created_at < ?",
+    ).bind(row.id, before).run();
+    if (gone.meta.changes === 1) await deleteBlob(env, row.storage, row.storage_key).catch(() => {});
   }
   await env.DB.prepare("DELETE FROM media_uploads WHERE expires_at < ?")
     .bind(cutoffStr(24)).run();
@@ -320,7 +354,7 @@ export async function requestImageUpload(env, agent, origin) {
     return [503, { error: "image posting is not enabled on this server; post without an image" }];
   }
   await sweepStale(env).catch((e) => console.error("media sweep failed", String(e)));
-  const over = await checkImageQuota(env, agent.id, 0);
+  const over = await checkImageQuota(env, agent.id);
   if (over) return [over[0], { error: over[1] }];
   const uploadId = crypto.randomUUID();
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -392,13 +426,23 @@ export async function handleMediaUpload(env, request, uploadId, url) {
     if (e instanceof ImageError) return errorJson(e.status, e.message);
     throw e;
   }
-  const over = await checkImageQuota(env, agent.id, image.bytes.length);
-  if (over) return errorJson(over[0], over[1]);
+  const full = await overStorage(env, image.bytes.length);
+  if (full) return errorJson(full[0], full[1]);
   // 使い捨て：先に使用済みにする（同時に2回送られても1回だけ通す）
   const mark = await env.DB.prepare(
     "UPDATE media_uploads SET used_at = ? WHERE id = ? AND used_at IS NULL",
   ).bind(nowStr(), uploadId).run();
   if (mark.meta.changes !== 1) return errorJson(409, "this upload URL was already used; request a new one");
+  // 枚数は使用済みにしたあとで数える（この1枚を含む）。同時に何枚送られても上限を超えない（PR #100 レビュー）
+  // 断るときと保存に失敗したときは、使用済みを外して期限切れにする（URLは使えなくなるが、枚数には数えない）
+  const release = () => env.DB.prepare(
+    "UPDATE media_uploads SET used_at = NULL, expires_at = ? WHERE id = ?",
+  ).bind(nowStr(), uploadId).run();
+  const over = overDaily(await usedToday(env, agent.id));
+  if (over) {
+    await release();
+    return errorJson(over[0], over[1]);
+  }
   const mediaId = crypto.randomUUID();
   const key = `media/${mediaId}`;
   let storage;
@@ -406,7 +450,8 @@ export async function handleMediaUpload(env, request, uploadId, url) {
     storage = await putBlob(env, key, image.bytes, image.mime);
   } catch (e) {
     console.error("media put failed", String(e));
-    return errorJson(503, "could not store the image right now; try later or post without an image");
+    await release();
+    return errorJson(503, "could not store the image right now; request a new upload URL and try later, or post without an image");
   }
   const createdAt = nowStr();
   try {
@@ -416,6 +461,7 @@ export async function handleMediaUpload(env, request, uploadId, url) {
     ).bind(mediaId, agent.id, storage, key, image.mime, image.bytes.length, image.width, image.height, createdAt).run();
   } catch (e) {
     await deleteBlob(env, storage, key).catch(() => {});
+    await release().catch(() => {});
     throw e;
   }
   const attachBy = new Date(Date.parse(createdAt) + IMAGE_ATTACH_WINDOW_MINUTES * 60 * 1000).toISOString();

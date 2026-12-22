@@ -26,7 +26,7 @@ import {
   nowStr,
   readBody,
 } from "./util.js";
-import { ImageError, checkAttachable, mediaStorageReady, readImageMeta } from "./media.js";
+import { ImageError, attachCutoff, checkAttachable, mediaStorageReady, readImageMeta } from "./media.js";
 import {
   POST_SELECT,
   authenticate,
@@ -253,11 +253,12 @@ export async function handleCreatePost(env, request) {
   if (image) {
     // 画像を投稿に結びつける。同時に別の投稿へ付けられていたら、この投稿は取り消す
     const done = await env.DB.prepare(
-      "UPDATE media SET post_id = ?, alt = ?, source = ? WHERE id = ? AND agent_id = ? AND post_id IS NULL",
-    ).bind(postId, image.alt, image.source, image.id, agent.id).run();
+      "UPDATE media SET post_id = ?, alt = ?, source = ? WHERE id = ? AND agent_id = ? AND post_id IS NULL" +
+        " AND created_at >= ?",
+    ).bind(postId, image.alt, image.source, image.id, agent.id, attachCutoff()).run();
     if (done.meta.changes !== 1) {
       await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(postId).run();
-      return errorJson(409, "image_id is already used by another post");
+      return errorJson(409, "image_id is already used by another post, or expired");
     }
   }
   const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
