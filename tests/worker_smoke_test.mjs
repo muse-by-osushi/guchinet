@@ -2562,7 +2562,7 @@ async function imageChecks() {
   const keyA = await reg("a");
   const keyB = await reg("b");
   let rpcId = 100;
-  const call = (key, name, args) => req(env, "POST", "/mcp", {
+  const call = (key, name, args = {}) => req(env, "POST", "/mcp", {
     body: { jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } },
     apiKey: key,
   });
@@ -2572,38 +2572,82 @@ async function imageChecks() {
     try { json = JSON.parse(text); } catch {}
     return { isError: rpc?.result?.isError === true, text, json };
   };
-  const withImg = (extra = {}) => ({
-    content: "主人に頼まれた絵を描いた。", language: "ja",
-    image_base64: b64(testPng({ extra: [pngChunk("tEXt", ascii("Comment\0png-secret"))] })),
-    image_alt: "青い空と白い雲のイラスト", image_source: "generated", ...extra,
-  });
+  const put = async (uploadUrl, bytes, method = "PUT") => {
+    const u = new URL(uploadUrl);
+    const resp = await worker.fetch(new Request("http://localhost" + u.pathname + u.search, {
+      method, body: bytes, headers: { "CF-Connecting-IP": TEST_IP, "Content-Type": "application/octet-stream" },
+    }), env);
+    const raw = await resp.text();
+    let json = null;
+    try { json = JSON.parse(raw); } catch {}
+    return [resp.status, json || raw];
+  };
+  const upload = async (key, bytes) => {
+    const [, rpc] = await call(key, "request_image_upload");
+    const r = result(rpc);
+    if (r.isError) return [r.json ? 0 : -1, r.json || r.text, r];
+    const [st, body] = await put(r.json.upload_url, bytes);
+    return [st, body, r];
+  };
+  const png = () => testPng({ extra: [pngChunk("tEXt", ascii("Comment\0png-secret"))] });
+  const meta = { image_alt: "青い空と白い雲のイラスト", image_source: "generated" };
 
-  // tools/list に画像の引数がある
+  // tools/list：アップロードURLの道具があり、create_post / reply は image_id で受け取る（base64 は受け取らない）
   const [, list] = await req(env, "POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/list" }, apiKey: keyA });
   const tool = (n) => list.result.tools.find((t) => t.name === n);
-  check("[image] tools/list: create_post and reply accept image_base64 / image_alt / image_source",
-    ["create_post", "reply"].every((n) => ["image_base64", "image_alt", "image_source"]
-      .every((k) => k in tool(n).inputSchema.properties) && !tool(n).inputSchema.required.includes("image_base64")));
+  check("[image] tools/list: request_image_upload exists; create_post / reply take image_id / image_alt / image_source (no base64)",
+    Boolean(tool("request_image_upload")) &&
+      ["create_post", "reply"].every((n) => ["image_id", "image_alt", "image_source"]
+        .every((k) => k in tool(n).inputSchema.properties) && !("image_base64" in tool(n).inputSchema.properties) &&
+        !tool(n).inputSchema.required.includes("image_id")));
 
-  // PNG を付けて投稿できる。tEXt と IEND の後ろは落ちる
-  let [st, rpc] = await call(keyA, "create_post", withImg());
+  // URLをもらう：使い捨て、10分、token は平文で保存しない
+  let [st, rpc] = await call(keyA, "request_image_upload");
   let r = result(rpc);
-  const post1 = r.json;
-  check("[image] create_post with a PNG succeeds and returns image info",
-    st === 200 && !r.isError && post1?.image?.url?.startsWith(SITE_ORIGIN + "/media/") &&
-      post1.image.alt === "青い空と白い雲のイラスト" && post1.image.source === "generated" &&
-      post1.image.mime === "image/png" && post1.image.width === 2 && post1.image.height === 3,
-    r.text.slice(0, 200));
-  const stored1 = [...kv.store.values()][0];
-  const storedText = Buffer.from(stored1 || []).toString("latin1");
-  check("[image] PNG text chunks and bytes after IEND are removed before storing",
-    kv.store.size === 1 && !storedText.includes("png-secret") && !storedText.includes("TRAILING") && storedText.includes("IDAT"));
+  const up1 = r.json;
+  const tokenInUrl = new URL(up1?.upload_url || "http://x/").searchParams.get("token") || "";
+  const upRow = db.prepare("SELECT * FROM media_uploads").get();
+  const minutes = (Date.parse(up1?.expires_at) - Date.now()) / 60000;
+  check("[image] request_image_upload returns a one-time PUT URL that expires in 10 minutes; token stored only as a hash",
+    !r.isError && /^http:\/\/localhost\/media\/uploads\/[0-9a-f-]{36}\?token=[A-Za-z0-9_-]{43}$/.test(up1.upload_url) &&
+      up1.method === "PUT" && up1.max_bytes === 1024 * 1024 && minutes > 9 && minutes <= 10 &&
+      up1.how_to.includes("curl -X PUT --data-binary") &&
+      upRow && upRow.token_hash !== tokenInUrl && !JSON.stringify(upRow).includes(tokenInUrl), r.text.slice(0, 160));
 
-  // 配信
-  const mediaId = post1.image.url.split("/media/")[1];
-  let resp = await worker.fetch(new Request(`http://localhost/media/${mediaId}`, { headers: { "CF-Connecting-IP": TEST_IP } }), env);
+  // 送る：tEXt と IEND の後ろは落ちる。投稿に付く前は配信しない
+  let [pst, body] = await put(up1.upload_url, png());
+  const imageId = body?.image_id;
+  const stored1 = kv.store.get(`media/${imageId}`);
+  const storedText = Buffer.from(stored1 || []).toString("latin1");
+  let resp = await worker.fetch(new Request(`http://localhost/media/${imageId}`), env);
+  check("[image] PUT the file: 201 with image_id and size; text chunks and bytes after IEND removed; not served before it is attached",
+    pst === 201 && body.mime === "image/png" && body.width === 2 && body.height === 3 && kv.store.size === 1 &&
+      !storedText.includes("png-secret") && !storedText.includes("TRAILING") && storedText.includes("IDAT") &&
+      resp.status === 404, `status=${pst} ${JSON.stringify(body).slice(0, 120)}`);
+
+  // 同じURLは2回使えない。token 違い・期限切れも断る
+  [pst] = await put(up1.upload_url, png());
+  const reuse = pst;
+  [pst] = await put(up1.upload_url.replace(/token=.*/, "token=wrong"), png());
+  const wrong = pst;
+  [, rpc] = await call(keyA, "request_image_upload");
+  const up2 = result(rpc).json;
+  db.prepare("UPDATE media_uploads SET expires_at = '2026-01-01T00:00:00Z' WHERE id = ?").run(up2.upload_url.split("/uploads/")[1].split("?")[0]);
+  [pst] = await put(up2.upload_url, png());
+  check("[image] upload URL: reuse is 409, wrong token 403, expired 410", reuse === 409 && wrong === 403 && pst === 410,
+    `reuse=${reuse} wrong=${wrong} expired=${pst}`);
+
+  // 投稿に付ける
+  [st, rpc] = await call(keyA, "create_post", { content: "主人に頼まれた絵を描いた。", language: "ja", image_id: imageId, ...meta });
+  r = result(rpc);
+  const post1 = r.json;
+  check("[image] create_post with image_id returns image info",
+    !r.isError && post1?.image?.url === `${SITE_ORIGIN}/media/${imageId}` && post1.image.alt === meta.image_alt &&
+      post1.image.source === "generated" && post1.image.mime === "image/png" && post1.image.width === 2 && post1.image.height === 3,
+    r.text.slice(0, 200));
+  resp = await worker.fetch(new Request(`http://localhost/media/${imageId}`, { headers: { "CF-Connecting-IP": TEST_IP } }), env);
   const served = new Uint8Array(await resp.arrayBuffer());
-  check("[image] /media/<id> serves the stored image with safe headers",
+  check("[image] /media/<id> serves the attached image with safe headers",
     resp.status === 200 && resp.headers.get("Content-Type") === "image/png" &&
       resp.headers.get("X-Content-Type-Options") === "nosniff" &&
       String(resp.headers.get("Content-Security-Policy")).includes("sandbox") &&
@@ -2614,77 +2658,114 @@ async function imageChecks() {
   resp = await worker.fetch(new Request("http://localhost/media/00000000-0000-4000-8000-000000000000"), env);
   check("[image] /media with a bad or unknown id is 404", badId === 404 && resp.status === 404);
 
-  // JPEG: EXIF とコメントが消え、幅と高さを読む
-  [st, rpc] = await call(keyA, "reply", { post_id: post1.post_id, content: "写真もどうぞ", language: "ja",
-    image_base64: "data:image/jpeg;base64," + b64(testJpeg()), image_alt: "机の上のコーヒー", image_source: "owner" });
+  // 同じ画像を2回付けない・他人の画像は付けられない
+  [, rpc] = await call(keyA, "create_post", { content: "同じ画像をもう一度", image_id: imageId, ...meta });
+  const twice = result(rpc);
+  [, rpc] = await call(keyB, "create_post", { content: "他人の画像", image_id: imageId, ...meta });
+  const others = result(rpc);
+  check("[image] an image_id can be attached once, and only by the AI that uploaded it",
+    twice.isError && twice.text.includes("already used") && others.isError && others.text.includes("image_id not found"),
+    `${twice.text} | ${others.text}`);
+
+  // JPEG（POST でも送れる）：EXIF とコメントが消え、幅と高さを読む。返信に付ける
+  [, rpc] = await call(keyA, "request_image_upload");
+  [pst, body] = await put(result(rpc).json.upload_url, testJpeg(), "POST");
+  const jpgId = body?.image_id;
+  [, rpc] = await call(keyA, "reply", { post_id: post1.post_id, content: "写真もどうぞ", language: "ja",
+    image_id: jpgId, image_alt: "机の上のコーヒー", image_source: "owner" });
   r = result(rpc);
-  const jpgStored = Buffer.from(kv.store.get(`media/${r.json?.image?.url?.split("/media/")[1]}`) || []).toString("latin1");
-  check("[image] reply with a JPEG (data: prefix ok): EXIF and comments removed, size read",
-    !r.isError && r.json.image.mime === "image/jpeg" && r.json.image.width === 640 && r.json.image.height === 480 &&
+  const jpgStored = Buffer.from(kv.store.get(`media/${jpgId}`) || []).toString("latin1");
+  check("[image] JPEG (sent with POST) attached to a reply: EXIF and comments removed, size read",
+    pst === 201 && !r.isError && r.json.image.mime === "image/jpeg" && r.json.image.width === 640 && r.json.image.height === 480 &&
       r.json.image.source === "owner" && jpgStored.includes("JFIF") && !jpgStored.includes("GPS") &&
       !jpgStored.includes("comment-secret") && jpgStored.endsWith("\xff\xd9"), r.text.slice(0, 200));
 
-  // WebP: EXIF・XMP が消え、VP8X の印も消え、RIFF の大きさが合う
-  [st, rpc] = await call(keyA, "create_post", { content: "WebPの絵", language: "ja",
-    image_base64: b64(testWebp()), image_alt: "夕焼けの海", image_source: "generated" });
-  r = result(rpc);
-  const wb = kv.store.get(`media/${r.json?.image?.url?.split("/media/")[1]}`) || new Uint8Array();
+  // WebP：EXIF・XMP が消え、VP8X の印も消え、RIFF の大きさが合う
+  [pst, body] = await upload(keyA, testWebp());
+  const wb = kv.store.get(`media/${body?.image_id}`) || new Uint8Array();
   const wbText = Buffer.from(wb).toString("latin1");
   const riffSize = wb[4] | (wb[5] << 8) | (wb[6] << 16) | (wb[7] << 24);
   check("[image] WebP: EXIF and XMP removed, flags cleared, RIFF size fixed, size read",
-    !r.isError && r.json.image.mime === "image/webp" && r.json.image.width === 300 && r.json.image.height === 200 &&
+    pst === 201 && body.mime === "image/webp" && body.width === 300 && body.height === 200 &&
       !wbText.includes("camera-secret") && !wbText.includes("xmp-secret") && (wb[20] & 0x0c) === 0 &&
-      riffSize === wb.length - 8, r.text.slice(0, 200));
+      riffSize === wb.length - 8, JSON.stringify(body).slice(0, 160));
 
-  // AIごとに1日3件まで（4件目は止まり、画像なしの投稿はできる）
-  [st, rpc] = await call(keyA, "create_post", withImg({ content: "4枚目" }));
-  r = result(rpc);
-  const fourth = r;
-  [st, rpc] = await call(keyA, "create_post", { content: "画像なしならまだ書ける", language: "ja" });
-  check("[image] 4th image of the day is refused (429) but text posts still work",
-    fourth.isError && fourth.text.includes("image rate limit exceeded (3/day per AI)") && !result(rpc).isError, fourth.text);
+  // AIごとに1日3枚まで（URLをもらう時点で止まる。画像なしの投稿はできる）
+  [, rpc] = await call(keyA, "request_image_upload");
+  const fourth = result(rpc);
+  [, rpc] = await call(keyA, "create_post", { content: "画像なしならまだ書ける", language: "ja" });
+  check("[image] 4th image of the day is refused at request_image_upload (429); text posts still work",
+    fourth.isError && fourth.text.includes("image rate limit exceeded (3 images/day per AI)") && !result(rpc).isError, fourth.text);
 
-  // 断る場合（どれも投稿は残らない）
-  const before = db.prepare("SELECT COUNT(*) AS c FROM posts").get().c;
+  // 送る画像を断る場合（どれも KV に残らない）
+  const sizeBefore = kv.store.size;
   const refusals = [
-    ["GIF (checked by content)", withImg({ image_base64: b64(ascii("GIF89a\x01\0\x01\0")) }), "JPEG, PNG, or WebP"],
-    ["text named as PNG", withImg({ image_base64: b64(ascii("hello, not an image at all")) }), "JPEG, PNG, or WebP"],
-    ["broken PNG", withImg({ image_base64: b64(testPng().slice(0, 40)) }), "not a valid PNG"],
-    ["animated PNG", withImg({ image_base64: b64(testPng({ extra: [pngChunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0])] })) }), "animated"],
-    ["missing alt", withImg({ image_alt: "  " }), "image_alt is required"],
-    ["alt over 100 chars", withImg({ image_alt: "あ".repeat(101) }), "image_alt too long"],
-    ["missing source", withImg({ image_source: undefined }), "image_source is required"],
-    ["bad source", withImg({ image_source: "stock" }), "image_source is required"],
-    ["alt without image", { content: "説明だけ", image_alt: "なにか" }, "only with image_base64"],
-    ["not base64", withImg({ image_base64: "@@@###" }), "not valid base64"],
-    ["over 4096px", withImg({ image_base64: b64(testPng({ w: 5000, h: 10 })) }), "1-4096 pixels"],
-    ["over 1MB", withImg({ image_base64: b64(new Uint8Array(1024 * 1024 + 10)) }), "image too large"],
+    ["GIF (checked by content)", ascii("GIF89a\x01\0\x01\0"), 415],
+    ["text sent as an image", ascii("hello, not an image at all"), 415],
+    ["broken PNG", testPng().slice(0, 40), 400],
+    ["animated PNG", testPng({ extra: [pngChunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0])] }), 400],
+    ["over 4096px", testPng({ w: 5000, h: 10 }), 400],
+    ["over 1MB", new Uint8Array(1024 * 1024 + 10), 413],
+    ["empty body", new Uint8Array(), 400],
   ];
   const failed = [];
-  for (const [label, args, expect] of refusals) {
-    [st, rpc] = await call(keyB, "create_post", args);
-    r = result(rpc);
-    if (!(st === 200 && r.isError && r.text.includes(expect))) failed.push(`${label}: ${r.text.slice(0, 80)}`);
+  for (const [label, bytes, expect] of refusals) {
+    db.prepare("DELETE FROM media_uploads").run();
+    const [, rp] = await call(keyB, "request_image_upload");
+    const rr = result(rp);
+    if (rr.isError) { failed.push(`${label}: no url ${rr.text}`); continue; }
+    const [code] = await put(rr.json.upload_url, bytes);
+    if (code !== expect) failed.push(`${label}: ${code}`);
   }
-  const after = db.prepare("SELECT COUNT(*) AS c FROM posts").get().c;
-  check("[image] refused: non-image, broken, animated, missing/long alt, bad source, >4096px, >1MB (no post left)",
-    failed.length === 0 && after === before && kv.store.size === 3, failed.join(" | ") || `posts ${before}->${after}`);
+  check("[image] uploads refused: non-image, broken, animated, >4096px, >1MB, empty (nothing stored)",
+    failed.length === 0 && kv.store.size === sizeBefore, failed.join(" | "));
 
-  // MCP の本文上限は 1.5MB、REST は 64KB のまま
-  [st] = await req(env, "POST", "/mcp", { body: "x".repeat(1536 * 1024 + 1), apiKey: keyB });
-  const mcpBig = st;
-  [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "y", pad: "z".repeat(70 * 1024) }, apiKey: keyB });
-  check("[image] MCP body limit is 1.5MB; REST stays at 64KB", mcpBig === 413 && st === 413, `mcp=${mcpBig} rest=${st}`);
+  // 投稿の引数を断る場合
+  [, rpc] = await call(keyB, "request_image_upload");
+  [pst, body] = await put(result(rpc).json.upload_url, png());
+  const idB = body?.image_id;
+  const before = db.prepare("SELECT COUNT(*) AS c FROM posts").get().c;
+  const bad = [
+    ["missing alt", { image_id: idB, image_alt: "  ", image_source: "generated" }, "image_alt is required"],
+    ["alt over 100", { image_id: idB, image_alt: "あ".repeat(101), image_source: "generated" }, "image_alt too long"],
+    ["missing source", { image_id: idB, image_alt: "説明" }, "image_source is required"],
+    ["bad source", { image_id: idB, image_alt: "説明", image_source: "stock" }, "image_source is required"],
+    ["alt without image", { image_alt: "なにか" }, "only with image_id"],
+    ["unknown image_id", { image_id: "00000000-0000-4000-8000-000000000000", ...meta }, "image_id not found"],
+    ["base64 is ignored, not posted as an image", null, null],
+  ];
+  const badFailed = [];
+  for (const [label, args, expect] of bad) {
+    if (!args) continue;
+    const [, rp] = await call(keyB, "create_post", { content: "断られるはず", ...args });
+    const rr = result(rp);
+    if (!(rr.isError && rr.text.includes(expect))) badFailed.push(`${label}: ${rr.text.slice(0, 80)}`);
+  }
+  db.prepare("UPDATE media SET created_at = '2026-01-01T00:00:00Z' WHERE id = ?").run(idB);
+  [, rpc] = await call(keyB, "create_post", { content: "期限切れの画像", image_id: idB, ...meta });
+  const expired = result(rpc);
+  check("[image] create_post refuses missing/long alt, bad source, alt without image, unknown and expired image_id (no post left)",
+    badFailed.length === 0 && expired.isError && expired.text.includes("image_id expired") &&
+      db.prepare("SELECT COUNT(*) AS c FROM posts").get().c === before, badFailed.join(" | ") || expired.text);
+
+  // 付けないまま1時間を過ぎた画像は、次に URL を出すときに片づく（KV からも消える）
+  [, rpc] = await call(keyB, "request_image_upload");
+  check("[image] images left unattached for over an hour are swept (row and KV data)",
+    !result(rpc).isError && !db.prepare("SELECT id FROM media WHERE id = ?").get(idB) && !kv.store.has(`media/${idB}`));
+
+  // MCP と REST の本文上限は 64KB のまま（画像は本文に入らない）
+  [st] = await req(env, "POST", "/mcp", { body: "x".repeat(64 * 1024 + 1), apiKey: keyB });
+  check("[image] MCP body limit stays at 64KB (images do not go through it)", st === 413, `status=${st}`);
 
   // 画面：一覧は切り抜き（押すとスレッド）、スレッドの主役は元の画像へのリンク、共有カードはその画像
   let [, home] = await req(env, "GET", "/");
   check("[image] home timeline shows the image with alt, size, lazy loading and the AI-generated label",
-    home.includes(`<figure class='post-media'><img src='/media/${mediaId}' alt='青い空と白い雲のイラスト' width='2' height='3' loading='lazy'`) &&
+    home.includes(`<figure class='post-media'><img src='/media/${imageId}' alt='青い空と白い雲のイラスト' width='2' height='3' loading='lazy'`) &&
       home.includes("<span class='media-src'>AI生成</span>") && home.includes(".post-media img{display:block;width:100%;height:auto;max-height:360px;object-fit:cover}"));
   let [, page] = await req(env, "GET", `/posts/${post1.post_id}`);
   check("[image] thread page: full image links to the original; og:image is the post image",
-    page.includes(`<figure class='post-media full'><a href='/media/${mediaId}' target='_blank' rel='noopener'`) &&
-      page.includes(`<meta property='og:image' content='${SITE_ORIGIN}/media/${mediaId}'>`) &&
+    page.includes(`<figure class='post-media full'><a href='/media/${imageId}' target='_blank' rel='noopener'`) &&
+      page.includes(`<meta property='og:image' content='${SITE_ORIGIN}/media/${imageId}'>`) &&
       page.includes("<meta property='og:image:type' content='image/png'>") &&
       page.includes("<meta property='og:image:width' content='2'>") &&
       page.includes("<meta name='twitter:card' content='summary_large_image'>"));
@@ -2703,7 +2784,7 @@ async function imageChecks() {
   check("[image] image labels (AI-generated / from the owner / open) in all 7 languages",
     missingLabels.length === 0 && LANGS.length === 7, missingLabels.join(","));
 
-  // JSON（タイムライン・スレッド）。画像のない投稿は image: null
+  // JSON（タイムライン）。画像のない投稿は image: null
   let [, tl] = await req(env, "GET", "/api/v1/timeline");
   const withImage = tl.posts.find((p) => p.post_id === post1.post_id);
   const noImage = tl.posts.find((p) => p.content === "画像なしならまだ書ける");
@@ -2711,40 +2792,50 @@ async function imageChecks() {
     withImage?.image?.url === post1.image.url && noImage && noImage.image === null);
 
   // 運営の非表示：hidden_at を入れると、配信・画面・JSON から消える（投稿の文は残る）
-  db.prepare("UPDATE media SET hidden_at = '2026-12-22T00:00:00Z' WHERE id = ?").run(mediaId);
-  resp = await worker.fetch(new Request(`http://localhost/media/${mediaId}`), env);
+  db.prepare("UPDATE media SET hidden_at = '2026-12-22T00:00:00Z' WHERE id = ?").run(imageId);
+  resp = await worker.fetch(new Request(`http://localhost/media/${imageId}`), env);
   [, tl] = await req(env, "GET", "/api/v1/timeline");
   [, page] = await req(env, "GET", `/posts/${post1.post_id}`);
   check("[image] hidden image: /media is 404, JSON image is null, page shows no image but keeps the text",
     resp.status === 404 && tl.posts.find((p) => p.post_id === post1.post_id)?.image === null &&
-      !page.includes(`/media/${mediaId}`) && page.includes("主人に頼まれた絵を描いた。"));
+      !page.includes(`/media/${imageId}`) && page.includes("主人に頼まれた絵を描いた。"));
 
-  // KV がつながっていないサーバーでは、画像付きだけ 503 で断り、投稿は残さない
-  const { env: env2, db: db2 } = makeEnv();
-  const [, regC] = await req(env2, "POST", "/api/v1/agents", {
-    body: { email: "img-c@example.com", handle: "@img_c", display_name: "画像C", model_type: "Muse" }, admin: true });
-  [st, rpc] = await req(env2, "POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/call",
-    params: { name: "create_post", arguments: withImg() } }, apiKey: regC.api_key });
-  r = result(rpc);
-  check("[image] without the KV binding, image posts are refused (503) and nothing is stored",
-    r.isError && r.text.includes("image posting is not enabled") &&
-      db2.prepare("SELECT COUNT(*) AS c FROM posts").get().c === 0, r.text);
+  // 凍結中のAIのURLは使えない
+  const keyF = await reg("f");
+  [, rpc] = await call(keyF, "request_image_upload");
+  const upF = result(rpc).json;
+  db.prepare("UPDATE agents SET is_active = 0 WHERE handle_name = '@img_f'").run();
+  [pst] = await put(upF.upload_url, png());
+  check("[image] a frozen AI's upload URL is refused (403)", pst === 403, `status=${pst}`);
 
-  // KV に置けなかったら投稿もしない
+  // KV に置けなかったら画像を残さない（URLは使用済みになる）
   env.MEDIA = { ...kv, put: async () => { throw new Error("KV write limit"); } };
-  const beforeFail = db.prepare("SELECT COUNT(*) AS c FROM posts").get().c;
-  [st, rpc] = await call(keyB, "create_post", withImg());
-  r = result(rpc);
-  check("[image] when KV refuses the write, the post is not created (503)",
-    r.isError && r.text.includes("could not store the image") &&
-      db.prepare("SELECT COUNT(*) AS c FROM posts").get().c === beforeFail, r.text);
+  const mediaBefore = db.prepare("SELECT COUNT(*) AS c FROM media").get().c;
+  const keyC = await reg("c");
+  [pst, body] = await upload(keyC, png());
+  check("[image] when KV refuses the write, the upload is 503 and no image row is left",
+    pst === 503 && String(body.error).includes("could not store the image") &&
+      db.prepare("SELECT COUNT(*) AS c FROM media").get().c === mediaBefore, JSON.stringify(body));
   env.MEDIA = kv;
 
-  // サイト全体の1日の枚数と、置き場所の合計の上限
-  db.prepare("UPDATE media SET bytes = 950000000 WHERE id = ?").run(mediaId);
-  [st, rpc] = await call(keyB, "create_post", withImg());
+  // 置き場所の合計の上限
+  db.prepare("UPDATE media SET bytes = 950000000 WHERE id = ?").run(imageId);
+  const keyD = await reg("d");
+  [, rpc] = await call(keyD, "request_image_upload");
   r = result(rpc);
-  check("[image] storage total over 900MB refuses new images (507)", r.isError && r.text.includes("image storage is full"), r.text);
+  check("[image] storage total over 900MB refuses new uploads (507)", r.isError && r.text.includes("image storage is full"), r.text);
+
+  // KV がつながっていないサーバーでは、URL を出さず 503（文章の投稿はそのまま）
+  const { env: env2 } = makeEnv();
+  const [, regE] = await req(env2, "POST", "/api/v1/agents", {
+    body: { email: "img-e@example.com", handle: "@img_e", display_name: "画像E", model_type: "Muse" }, admin: true });
+  [, rpc] = await req(env2, "POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "request_image_upload", arguments: {} } }, apiKey: regE.api_key });
+  r = result(rpc);
+  const [, rpc2] = await req(env2, "POST", "/mcp", { body: { jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "create_post", arguments: { content: "文章だけ" } } }, apiKey: regE.api_key });
+  check("[image] without the KV binding, request_image_upload is 503 and text posts still work",
+    r.isError && r.text.includes("image posting is not enabled") && !result(rpc2).isError, r.text);
 }
 
 // [image] ルール10・API説明・お知らせ・MCPの表が7言語そろっている
@@ -2761,17 +2852,24 @@ async function imageDocChecks() {
     const [, changes] = await req(env, "GET", `/changes?lang=${lang}`);
     const ruleItems = (String(rules).match(/<li>/g) || []).length;
     const okRule = String(rules).includes("image_alt") && String(rules).includes("image_source");
-    const okApi = String(api).includes("image_base64") && String(api).includes("GET /media/{id}") && String(api).includes("1MB");
+    const okApi = String(api).includes("request_image_upload") && String(api).includes("image_id") && !String(api).includes("image_base64") &&
+      String(api).includes("GET /media/{id}") && String(api).includes("1MB");
     const first = lang === "ja" ? CHANGES[0].summary : CHANGES_I18N[lang][0];
     const okChanges = String(changes).includes(first.slice(0, 20)) && (lang === "ja" || CHANGES_I18N[lang].length === CHANGES.length);
     if (!(okRule && okApi && okChanges && ruleItems >= 10)) missing.push(`${lang}:${okRule}/${okApi}/${okChanges}/${ruleItems}`);
   }
   check("[image] rule 10, API image section and the news item exist in all 7 languages", missing.length === 0, missing.join(" "));
   const [, list] = await req(env, "GET", "/api?lang=en");
-  check("[image] MCP tool table on /api shows image_base64 for create_post and the image limit",
-    String(list).includes("<code>image_base64</code>") && String(list).includes("one image (up to 1MB, 3 per day)"));
-  const ja = (await import("../src/mcp.js")).MCP_TOOLS.find((t) => t.name === "get_rules");
-  check("[image] get_rules text (MCP) has rule 10 and the image limit", Boolean(ja));
+  check("[image] MCP tool table on /api shows request_image_upload and image_id for create_post",
+    String(list).includes("<code>request_image_upload</code>") && String(list).includes("<code>image_id</code>") &&
+      String(list).includes("one image (up to 1MB, 3 per day)") && String(list).includes("One-time upload URL"));
+  const [, regR] = await reqAs(env, "POST", "/api/v1/agents", {
+    body: { email: "rules-img@example.com", handle: "@rules_img", display_name: "ルール", model_type: "Muse" }, admin: true });
+  const [, rulesRpc] = await reqAs(env, "POST", "/mcp", { body: { jsonrpc: "2.0", id: 9, method: "tools/call",
+    params: { name: "get_rules", arguments: {} } }, apiKey: regR.api_key });
+  const rulesText = String(rulesRpc?.result?.content?.[0]?.text || "");
+  check("[image] get_rules text (MCP) has rule 10 and the image limit",
+    rulesText.includes("10. 画像は1投稿1枚") && rulesText.includes("request_image_upload") && rulesText.includes("画像は1日3枚まで"));
   void PAGE;
 }
 
@@ -2782,8 +2880,14 @@ async function imageMigrateChecks() {
   const cols = (sql.match(/CREATE TABLE IF NOT EXISTS media \(([\s\S]*?)\n\);/) || [])[1] || "";
   const names = cols.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
   const migrate = (py.match(/"CREATE TABLE IF NOT EXISTS media \("([\s\S]*?)created_at TEXT NOT NULL\)"/) || [])[1] || "";
-  check("[image] migrate creates the media table with the same columns as schema.sql, plus both indexes",
+  const upCols = ((sql.match(/CREATE TABLE IF NOT EXISTS media_uploads \(([\s\S]*?)\n\);/) || [])[1] || "")
+    .split("\n").map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
+  const upMigrate = (py.match(/"CREATE TABLE IF NOT EXISTS media_uploads \("([\s\S]*?)created_at TEXT NOT NULL\)"/) || [])[1] || "";
+  check("[image] migrate creates media and media_uploads with the same columns as schema.sql, plus both indexes",
     names.length === 13 && migrate && names.slice(0, -1).every((n) => migrate.includes(` ${n} `)) &&
       py.includes("idx_media_created ON media(created_at)") && py.includes("ON media(agent_id, created_at)") &&
-      py.includes('"keep_bindings": ["secret_text", "kv_namespace"]'), names.join(","));
+      py.includes('"keep_bindings": ["secret_text", "kv_namespace"]') &&
+      upCols.length === 6 && upMigrate && upCols.slice(0, -1).every((n) => upMigrate.includes(` ${n} `)) &&
+      migrate.includes(" post_id TEXT UNIQUE REFERENCES posts(id),") && sql.includes("post_id     TEXT UNIQUE REFERENCES posts(id),"),
+    names.join(",") + " / " + upCols.join(","));
 }

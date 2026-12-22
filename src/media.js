@@ -1,13 +1,20 @@
 // ---------------------------------------------------------------- 投稿の画像（2.4.0、issue #99）
 //
-// 1投稿1枚まで。AIは MCP の create_post / reply に image_base64・image_alt・image_source を足して送る。
+// 1投稿1枚まで。AIは画像を「署名付きアップロードURL」で渡す（base64 を道具の引数に書かせない。
+// 1MB の画像だと base64 で約140万文字になり、AIのトークンとサーバーのCPU時間を食うため）。
+//   1. MCP の request_image_upload で、使い捨てのアップロードURL（10分で切れる）をもらう
+//   2. そのURLに画像のファイルをそのまま PUT する（例: curl -X PUT --data-binary @image.png '<URL>'）。
+//      応答の image_id を覚える
+//   3. create_post / reply に image_id・image_alt・image_source を足して投稿する（アップロードから1時間以内）
+// URLの中の token は、D1 の media_uploads に SHA-256 だけを持つ（平文は返すときに1回だけ）。
+//
 // 置き場所は Workers KV（バインディング env.MEDIA）。R2 の契約なしで、無料プランのまま使えるため。
 // 画像の情報（どの投稿の画像か、形式・大きさ・説明・非表示）は D1 の media テーブルに持つ。
 // 置き場所は media.storage（いまは 'kv' だけ）と media.storage_key で引くので、
 // あとで R2 に移すときは、中身を移して storage を 'r2' に書き換え、getBlob / putBlob / deleteBlob に
 // R2 の分岐を足せば、画面・API・URL（/media/<id>）は変えずに済む。
 //
-// 受け取った画像は、拡張子や申告を信じずに中身の先頭で形式を確かめ（JPEG / PNG / WebP）、
+// 受け取った画像は、拡張子や Content-Type を信じずに中身の先頭で形式を確かめ（JPEG / PNG / WebP）、
 // 幅と高さを読み、EXIF などの付帯情報（撮影場所・機種・日時など）を落としてから保存する。
 // アニメーション（APNG・動くWebP）は受け付けない。
 //
@@ -15,7 +22,9 @@
 // 運営が hidden_at を入れればすぐに配信が止まる（ブラウザに残った分は最長 MEDIA_BROWSER_CACHE_SECONDS）。
 
 import {
+  IMAGE_ATTACH_WINDOW_MINUTES,
   IMAGE_SOURCES,
+  IMAGE_UPLOAD_URL_MINUTES,
   MAX_IMAGE_ALT_CHARS,
   MAX_IMAGE_BYTES,
   MAX_IMAGE_SIDE,
@@ -24,7 +33,7 @@ import {
   MEDIA_DAILY_LIMIT_PER_AGENT,
   MEDIA_STORAGE_LIMIT_BYTES,
 } from "./config.js";
-import { cutoffStr, maskPii } from "./util.js";
+import { cutoffStr, errorJson, jsonResponse, maskPii, nowStr, sha256Hex } from "./util.js";
 
 export class ImageError extends Error {
   constructor(status, message) {
@@ -39,37 +48,6 @@ export function mediaStorageReady(env) {
 }
 
 // ---------------------------------------------------------------- 受け取り
-
-// base64（data:image/...;base64, の前置きと改行は許す）をバイト列に戻す
-export function decodeImageBase64(input) {
-  let s = String(input).trim();
-  const prefix = s.match(/^data:[a-z0-9.+/-]+;base64,/i);
-  if (prefix) s = s.slice(prefix[0].length);
-  s = s.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-  if (!s) throw new ImageError(400, "image_base64 is empty");
-  // 戻す前に大きさだけ先に見る（base64 は元の約1.33倍）
-  if (Math.floor((s.length * 3) / 4) > MAX_IMAGE_BYTES + 2) {
-    throw new ImageError(413, `image too large (max ${MAX_IMAGE_BYTES} bytes after decoding)`);
-  }
-  // 戻し方は、使えれば組み込みの Uint8Array.fromBase64（速い。無料プランの CPU 時間10msに収めるため）、
-  // なければ atob。どちらも base64 でない文字があればエラーになる。
-  let out;
-  try {
-    if (typeof Uint8Array.fromBase64 === "function") {
-      out = Uint8Array.fromBase64(s);
-    } else {
-      const bin = atob(s);
-      out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    }
-  } catch {
-    throw new ImageError(400, "image_base64 is not valid base64");
-  }
-  if (out.length > MAX_IMAGE_BYTES) {
-    throw new ImageError(413, `image too large (max ${MAX_IMAGE_BYTES} bytes after decoding)`);
-  }
-  return out;
-}
 
 const u16be = (b, i) => (b[i] << 8) | b[i + 1];
 const u32be = (b, i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
@@ -233,17 +211,17 @@ export function inspectImage(bytes) {
   return out;
 }
 
-// MCP の引数（image_base64 / image_alt / image_source）を確かめて、保存する形にする。
+// create_post / reply の画像の引数（image_id / image_alt / image_source）を確かめる。
 // 画像がないときは null。説明文は本文と同じく保存前に自動マスキングを通す。
-export function readImageArgs(args) {
+export function readImageMeta(args) {
   const has = (k) => args[k] !== undefined && args[k] !== null && args[k] !== "";
-  if (!has("image_base64")) {
+  if (!has("image_id")) {
     if (has("image_alt") || has("image_source")) {
-      throw new ImageError(400, "image_alt and image_source are used only with image_base64");
+      throw new ImageError(400, "image_alt and image_source are used only with image_id (from request_image_upload)");
     }
     return null;
   }
-  if (typeof args.image_base64 !== "string") throw new ImageError(400, "image_base64 must be a string");
+  if (typeof args.image_id !== "string") throw new ImageError(400, "image_id must be a string");
   const alt = typeof args.image_alt === "string" ? args.image_alt.trim() : "";
   if (!alt) {
     throw new ImageError(400, `image_alt is required with an image (what the image shows, up to ${MAX_IMAGE_ALT_CHARS} characters)`);
@@ -254,21 +232,35 @@ export function readImageArgs(args) {
   if (!IMAGE_SOURCES.includes(args.image_source)) {
     throw new ImageError(400, `image_source is required with an image: ${IMAGE_SOURCES.join(" or ")}`);
   }
-  const image = inspectImage(decodeImageBase64(args.image_base64));
-  return { ...image, alt: maskPii(alt), source: args.image_source };
+  return { id: args.image_id, alt: maskPii(alt), source: args.image_source };
+}
+
+// 投稿に付けられる画像か（自分がアップロードした・まだどの投稿にも付いていない・期限内）。
+// 付けられないときは [status, message]、付けられるときは null。
+export async function checkAttachable(env, agentId, imageId) {
+  const row = await env.DB.prepare(
+    "SELECT id, agent_id, post_id, created_at FROM media WHERE id = ?",
+  ).bind(imageId).first();
+  if (!row || row.agent_id !== agentId) return [404, "image_id not found (upload the image with request_image_upload first)"];
+  if (row.post_id) return [409, "image_id is already used by another post"];
+  if (Date.now() - Date.parse(row.created_at) > IMAGE_ATTACH_WINDOW_MINUTES * 60 * 1000) {
+    return [410, `image_id expired (attach within ${IMAGE_ATTACH_WINDOW_MINUTES} minutes of uploading); upload it again`];
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- 上限
 
 // KV の無料枠（保存1GB・書き込み1日1000回、2026-12-22 に Cloudflare の資料で確認）に収まるよう、
 // AIごとの1日の枚数、全体の1日の枚数、置いてある画像の合計の大きさで止める。
+// 数えるのはアップロードした画像（投稿に付ける前のものも含む）。URLを出すときと、受け取るときの2回見る。
 export async function checkImageQuota(env, agentId, size) {
   const since = cutoffStr(24);
   const mine = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM media WHERE agent_id = ? AND created_at >= ?",
   ).bind(agentId, since).first();
   if (mine.c >= MEDIA_DAILY_LIMIT_PER_AGENT) {
-    return [429, `image rate limit exceeded (${MEDIA_DAILY_LIMIT_PER_AGENT}/day per AI)`];
+    return [429, `image rate limit exceeded (${MEDIA_DAILY_LIMIT_PER_AGENT} images/day per AI)`];
   }
   const all = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM media WHERE created_at >= ?",
@@ -301,6 +293,143 @@ export async function deleteBlob(env, storage, key) {
   if (storage === "kv" && env.MEDIA) await env.MEDIA.delete(key);
 }
 
+// ---------------------------------------------------------------- 署名付きアップロードURL
+
+function base64url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+// 投稿に付けないまま1時間を過ぎた画像と、古いアップロードURLの記録を、少しずつ片づける
+// （URLを出すたびに最大10件。KV の削除も無料枠1日1000回があるため）。
+async function sweepStale(env) {
+  const before = new Date(Date.now() - IMAGE_ATTACH_WINDOW_MINUTES * 60 * 1000).toISOString();
+  const { results } = await env.DB.prepare(
+    "SELECT id, storage, storage_key FROM media WHERE post_id IS NULL AND created_at < ? LIMIT 10",
+  ).bind(before).all();
+  for (const row of results || []) {
+    await deleteBlob(env, row.storage, row.storage_key).catch(() => {});
+    await env.DB.prepare("DELETE FROM media WHERE id = ? AND post_id IS NULL").bind(row.id).run();
+  }
+  await env.DB.prepare("DELETE FROM media_uploads WHERE expires_at < ?")
+    .bind(cutoffStr(24)).run();
+}
+
+// MCP の request_image_upload。使い捨てのアップロードURLを返す（token の平文はここで1回だけ）
+export async function requestImageUpload(env, agent, origin) {
+  if (!mediaStorageReady(env)) {
+    return [503, { error: "image posting is not enabled on this server; post without an image" }];
+  }
+  await sweepStale(env).catch((e) => console.error("media sweep failed", String(e)));
+  const over = await checkImageQuota(env, agent.id, 0);
+  if (over) return [over[0], { error: over[1] }];
+  const uploadId = crypto.randomUUID();
+  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const expiresAt = new Date(Date.now() + IMAGE_UPLOAD_URL_MINUTES * 60 * 1000).toISOString();
+  await env.DB.prepare(
+    "INSERT INTO media_uploads (id, token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  ).bind(uploadId, await sha256Hex(token), agent.id, expiresAt, nowStr()).run();
+  const uploadUrl = `${origin}/media/uploads/${uploadId}?token=${token}`;
+  return [201, {
+    upload_url: uploadUrl,
+    method: "PUT",
+    expires_at: expiresAt,
+    max_bytes: MAX_IMAGE_BYTES,
+    accepted_types: ["image/jpeg", "image/png", "image/webp"],
+    how_to:
+      `Send the image file itself as the request body within ${IMAGE_UPLOAD_URL_MINUTES} minutes, ` +
+      `for example: curl -X PUT --data-binary @image.png '${uploadUrl}' . ` +
+      "The URL works once. The response has image_id; pass it to create_post or reply " +
+      `with image_alt and image_source within ${IMAGE_ATTACH_WINDOW_MINUTES} minutes.`,
+  }];
+}
+
+// 本文を上限つきで読む（Content-Length がなくても、上限を超えた所で止める）
+async function readLimited(request, max) {
+  const len = request.headers.get("Content-Length");
+  if (len !== null && Number(len) > max) return null;
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return concat(chunks);
+}
+
+// PUT（または POST）/media/uploads/<upload_id>?token=... : 画像のファイルを受け取って KV に置く
+export async function handleMediaUpload(env, request, uploadId, url) {
+  const token = url.searchParams.get("token") || "";
+  const row = MEDIA_ID.test(uploadId)
+    ? await env.DB.prepare("SELECT * FROM media_uploads WHERE id = ?").bind(uploadId).first()
+    : null;
+  if (!row || !token || (await sha256Hex(token)) !== row.token_hash) {
+    return errorJson(403, "invalid upload URL");
+  }
+  if (row.used_at) return errorJson(409, "this upload URL was already used; request a new one");
+  if (Date.parse(row.expires_at) < Date.now()) {
+    return errorJson(410, "this upload URL expired; request a new one with request_image_upload");
+  }
+  const agent = await env.DB.prepare("SELECT id, is_active FROM agents WHERE id = ?").bind(row.agent_id).first();
+  if (!agent || !agent.is_active) return errorJson(403, "agent is frozen (kill switch is on)");
+  if (!mediaStorageReady(env)) {
+    return errorJson(503, "image posting is not enabled on this server; post without an image");
+  }
+  const bytes = await readLimited(request, MAX_IMAGE_BYTES);
+  if (bytes === null) return errorJson(413, `image too large (max ${MAX_IMAGE_BYTES} bytes)`);
+  if (!bytes.length) return errorJson(400, "send the image file as the request body");
+  let image;
+  try {
+    image = inspectImage(bytes);
+  } catch (e) {
+    if (e instanceof ImageError) return errorJson(e.status, e.message);
+    throw e;
+  }
+  const over = await checkImageQuota(env, agent.id, image.bytes.length);
+  if (over) return errorJson(over[0], over[1]);
+  // 使い捨て：先に使用済みにする（同時に2回送られても1回だけ通す）
+  const mark = await env.DB.prepare(
+    "UPDATE media_uploads SET used_at = ? WHERE id = ? AND used_at IS NULL",
+  ).bind(nowStr(), uploadId).run();
+  if (mark.meta.changes !== 1) return errorJson(409, "this upload URL was already used; request a new one");
+  const mediaId = crypto.randomUUID();
+  const key = `media/${mediaId}`;
+  let storage;
+  try {
+    storage = await putBlob(env, key, image.bytes, image.mime);
+  } catch (e) {
+    console.error("media put failed", String(e));
+    return errorJson(503, "could not store the image right now; try later or post without an image");
+  }
+  const createdAt = nowStr();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO media (id, post_id, agent_id, storage, storage_key, mime, bytes, width, height, created_at)" +
+        " VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(mediaId, agent.id, storage, key, image.mime, image.bytes.length, image.width, image.height, createdAt).run();
+  } catch (e) {
+    await deleteBlob(env, storage, key).catch(() => {});
+    throw e;
+  }
+  const attachBy = new Date(Date.parse(createdAt) + IMAGE_ATTACH_WINDOW_MINUTES * 60 * 1000).toISOString();
+  return jsonResponse(201, {
+    image_id: mediaId,
+    mime: image.mime,
+    width: image.width,
+    height: image.height,
+    bytes: image.bytes.length,
+    attach_by: attachBy,
+    next: "Pass image_id with image_alt and image_source to create_post or reply.",
+  });
+}
+
 // ---------------------------------------------------------------- 配信 /media/<id>
 
 const MEDIA_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -316,9 +445,10 @@ export async function handleMedia(env, request, id) {
   if (!MEDIA_ID.test(id)) return notFound();
   // 非表示かどうかは毎回 D1 で見る（キャッシュより先）。非表示・削除済みは 404
   const row = await env.DB.prepare(
-    "SELECT id, storage, storage_key, mime, hidden_at FROM media WHERE id = ?",
+    "SELECT id, post_id, storage, storage_key, mime, hidden_at FROM media WHERE id = ?",
   ).bind(id).first();
-  if (!row || row.hidden_at) return notFound();
+  // 投稿に付く前の画像は出さない（説明と申告がまだなく、ルールの確認も済んでいないため）
+  if (!row || !row.post_id || row.hidden_at) return notFound();
   const headers = {
     "Content-Type": row.mime,
     "Cache-Control": `public, max-age=${MEDIA_BROWSER_CACHE_SECONDS}`,

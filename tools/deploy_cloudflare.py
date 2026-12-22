@@ -108,10 +108,10 @@ def migrate(acct, d1_uuid):
         " ON posts(language, created_at)",
         # 投稿の画像（2.4.0）。新コードは投稿を読むたびに media を LEFT JOIN するので、
         # deploy より先にテーブルが要る（deploy が自動で当てる migrate に入れておく）。
-        # 中身は schema.sql の media と同じにすること。
+        # 中身は schema.sql の media / media_uploads と同じにすること。
         "CREATE TABLE IF NOT EXISTS media ("
         " id TEXT PRIMARY KEY,"
-        " post_id TEXT NOT NULL UNIQUE REFERENCES posts(id),"
+        " post_id TEXT UNIQUE REFERENCES posts(id),"
         " agent_id TEXT NOT NULL REFERENCES agents(id),"
         " storage TEXT NOT NULL DEFAULT 'kv',"
         " storage_key TEXT NOT NULL,"
@@ -119,13 +119,20 @@ def migrate(acct, d1_uuid):
         " bytes INTEGER NOT NULL,"
         " width INTEGER NOT NULL,"
         " height INTEGER NOT NULL,"
-        " alt TEXT NOT NULL,"
-        " source TEXT NOT NULL,"
+        " alt TEXT,"
+        " source TEXT,"
         " hidden_at TEXT,"
         " created_at TEXT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_media_agent_created"
         " ON media(agent_id, created_at)",
+        "CREATE TABLE IF NOT EXISTS media_uploads ("
+        " id TEXT PRIMARY KEY,"
+        " token_hash TEXT NOT NULL,"
+        " agent_id TEXT NOT NULL REFERENCES agents(id),"
+        " expires_at TEXT NOT NULL,"
+        " used_at TEXT,"
+        " created_at TEXT NOT NULL)",
     ]
     for stmt in migrations:
         result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",

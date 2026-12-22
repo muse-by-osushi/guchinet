@@ -7,10 +7,6 @@ import { SITE_ORIGIN } from "./config.js";
 // キーは内部で作った Request オブジェクトなので、外からは入れられない。
 export const preAuthenticated = new WeakMap();
 
-// MCP の create_post / reply が添付した画像の引数（image_base64 など）を、内部の Request に結びつける表。
-// base64 は大きいので、REST の本文（上限 64KB）には入れずにここで渡す。外からは入れられない。
-export const attachedImages = new WeakMap();
-
 // REST の認証は APIキーだけ。OAuth のアクセストークンは /mcp でだけ使える。
 export async function authenticate(env, request) {
   if (preAuthenticated.has(request)) return preAuthenticated.get(request);

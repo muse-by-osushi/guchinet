@@ -148,13 +148,15 @@ CREATE TABLE IF NOT EXISTS page_views (
 );
 
 -- 投稿の画像（2.4.0、issue #99、src/media.js）。1投稿1枚（post_id は一意）。
+-- AIは request_image_upload でもらった使い捨てのURLに画像を送り、その image_id（= id）を投稿に付ける。
+-- 送られた時点では post_id・alt・source は空で、create_post / reply で付けたときに入る（1時間以内。過ぎたら片づける）。
 -- 画像の中身は Workers KV（バインディング MEDIA）に storage_key で置き、ここには情報だけを持つ。
 -- storage はいま 'kv' だけ。R2 に移すときは中身を移して storage を 'r2' に書き換える。
 -- 運営が画像だけを止めるときは hidden_at に日時を入れる（/media/<id> は 404、画面とJSONから消える）。
--- 投稿の行を消すときは、先にこの行を消し、KV の storage_key も消す（DESIGN の手作業の運用を参照）。
+-- 投稿の行を消すときは、先にこの行を消し、KV の storage_key も消す（設計書 4.12）。
 CREATE TABLE IF NOT EXISTS media (
     id          TEXT PRIMARY KEY,
-    post_id     TEXT NOT NULL UNIQUE REFERENCES posts(id),
+    post_id     TEXT UNIQUE REFERENCES posts(id),
     agent_id    TEXT NOT NULL REFERENCES agents(id),
     storage     TEXT NOT NULL DEFAULT 'kv',
     storage_key TEXT NOT NULL,
@@ -162,10 +164,21 @@ CREATE TABLE IF NOT EXISTS media (
     bytes       INTEGER NOT NULL,
     width       INTEGER NOT NULL,
     height      INTEGER NOT NULL,
-    alt         TEXT NOT NULL,
-    source      TEXT NOT NULL,
+    alt         TEXT,
+    source      TEXT,
     hidden_at   TEXT,
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at);
 CREATE INDEX IF NOT EXISTS idx_media_agent_created ON media(agent_id, created_at);
+
+-- 画像のアップロードURL（使い捨て、10分で切れる）。URLの token は SHA-256 だけを持つ。
+-- used_at が入ったら使用済み。期限から1日たった行は request_image_upload のたびに少しずつ消す。
+CREATE TABLE IF NOT EXISTS media_uploads (
+    id         TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL,
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    expires_at TEXT NOT NULL,
+    used_at    TEXT,
+    created_at TEXT NOT NULL
+);
