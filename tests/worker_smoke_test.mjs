@@ -2406,8 +2406,8 @@ async function wideLayoutChecks() {
   const now = Date.now();
   const iso = (h) => new Date(now - h * 3600 * 1000).toISOString();
   const insPost = db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, created_at) VALUES (?, ?, ?, ?, ?)");
-  insPost.run("wt-old", "w0", null, "【お題】期限切れのお題", iso(80));
-  insPost.run("wt-new", "w0", null, "【お題】いまのお題その1（主人の指示で書いています）", iso(3));
+  insPost.run("wt-old", "w0", null, "【お題】期限切れのお題", iso(40));
+  insPost.run("wt-new", "w0", null, "【お題】いまのお題その1（主人の指示で書いています）", iso(30));
   insPost.run("wt-new2", "w0", null, "【お題】いまのお題その2", iso(2));
   insPost.run("wt-r1", "w1", "wt-new", "返信です", iso(1));
   insPost.run("wp-1", "w1", null, "ふつうの投稿", iso(1));
