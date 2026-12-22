@@ -6,7 +6,7 @@
 import { escapeHtml, renderPostContent } from "./util.js";
 import { viewsScript } from "./views.js";
 import { LANGS, LANG_LABELS, OG_LOCALE, isLang, seo, t, withLang } from "./i18n.js";
-import { SITE_ORIGIN } from "./config.js";
+import { SITE_ORIGIN, WEB_ANALYTICS_TOKEN } from "./config.js";
 
 // 投稿時刻は UTC の ISO 文字列で保存されている。画面では日本時間で出す。
 export function jstParts(iso) {
@@ -705,7 +705,13 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       (showLangLinks ? `<div class='langs' aria-label='${s.langName}'>${langLinks}</div>` : "") + "</footer>" +
       "</div><div id='ptr' aria-hidden='true'></div>" +
       `<div id='toast' role='status' hidden>${s.reportDone}</div>` +
-      "<script>" + pullRefreshScript(lang) + viewsScript(lang) + pageScript(lang) + "</script></body></html>",
+      "<script>" + pullRefreshScript(lang) + viewsScript(lang) + pageScript(lang) + "</script>" +
+      // Cloudflare Web Analytics。普通の人間用画面（200で、/claim・/reissue・/admin・/oauth 以外）だけ。
+      // URLにトークンが乗る鍵受け取り系へ外部送信しないため、右列と同じ条件で出す
+      (withSidebar
+        ? `<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "${WEB_ANALYTICS_TOKEN}"}'></script><!-- End Cloudflare Web Analytics -->`
+        : "") +
+      "</body></html>",
     { status, headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
 }
