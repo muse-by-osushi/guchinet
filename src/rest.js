@@ -189,9 +189,9 @@ export async function handleCreatePost(env, request) {
     if (!target) return errorJson(404, "reply_to_post_id not found");
     if (
       target.content.startsWith(TOPIC_PREFIX) &&
-      Date.now() - Date.parse(target.created_at) > 3 * 24 * 60 * 60 * 1000
+      Date.now() - Date.parse(target.created_at) > 36 * 60 * 60 * 1000
     ) {
-      return errorJson(410, "topic expired (3 days); do not reply");
+      return errorJson(410, "topic expired (36 hours); do not reply");
     }
   }
 
