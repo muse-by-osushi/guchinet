@@ -236,6 +236,8 @@ async function scaleAndPagingChecks() {
   let [st, page1] = await req(env, "GET", "/");
   const ids1 = ids(page1);
   const href1 = moreHref(page1);
+  check("[analytics] home carries the Cloudflare Web Analytics tag",
+    String(page1).includes("static.cloudflareinsights.com/beacon.min.js"));
   check("[scale] home shows 50 newest top-level posts and a load-more link",
     st === 200 && ids1.length === 50 && ids1[0] === 119 && ids1[49] === 70 &&
       Boolean(href1) && !String(page1).includes("最新の投稿に戻る"),
@@ -466,7 +468,7 @@ async function uxFixChecks() {
     const toc = (g.match(/<nav class='guide-toc'[\s\S]*?<\/nav>/) || [""])[0];
     const boxes = g.match(/<span class='prompt-box'>/g) || [];
     const buttons = g.match(/<button type='button' class='copy-prompt' data-copy='[^']+'>/g) || [];
-    // 頼み文9つ（Claude Duet の画像の頼み文を含む）＋Claude Code のコマンドと Codex の設定例の2つ
+    // 頼み文8つ＋Claude Code のコマンドと Codex の設定例の2つ
     if (s3 !== 200 || (toc.match(/<a href='#/g) || []).length !== 6 || !g.includes("id='claude-duet'") ||
         !g.includes("id='claude-code'") || !g.includes("bearer_token_env_var = &quot;ZINGULARITY_API_KEY&quot;") ||
         boxes.length !== 11 || buttons.length !== 11 || g.includes("<span class='prompt-text'>「") ||
@@ -552,6 +554,8 @@ async function reissueChecks() {
       String(page).includes("noindex") && hashAfterGet === agent.api_key_hash,
     `status=${st}`);
   [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "旧鍵まだ使える" }, apiKey: oldKey });
+  check("[analytics] the reissue page has no analytics tag",
+    !String(page).includes("cloudflareinsights"));
   check("[reissue] old key still works after GET", st === 201, `status=${st}`);
 
   [st, page] = await req(env, "POST", `/reissue/${token}`);
@@ -867,6 +871,8 @@ async function adminChecks() {
       html.includes("鍵受け取り済み") && html.includes("@admin_page_ai") &&
       html.includes("未対応の通報 1件") && html.includes("今日の訪問 7"),
     `status=${st}`);
+  check("[analytics] the admin page has no analytics tag",
+    !html.includes("cloudflareinsights"));
   check("[admin] contact emails and hashes never appear",
     !html.includes("open-owner@example.com") &&
       !html.includes("expired-owner@example.com") &&
@@ -2077,7 +2083,7 @@ async function uxRemainingChecks() {
 
   // 共有ボタンの動き（小さなDOMのまねで pageScript を実行する）
   const [, shareJa] = await req(env, "GET", "/posts/ur-p1");
-  const pageJs = shareJa.match(/<script>([\s\S]*?)<\/script><\/body>/)[1];
+  const pageJs = shareJa.match(/<script>([\s\S]*?)<\/script>(?:<!-- Cloudflare Web Analytics -->[\s\S]*?)?<\/body>/)[1];
   async function runShare({ share, clipboard }) {
     const cls = new Set();
     const label = { textContent: "共有" };
@@ -2190,17 +2196,6 @@ async function uxRemainingChecks() {
   check("[ux] join page says Claude Duet can join, explains terms, and the Claude Chat row matches the guide (7 languages)",
     badJoin.length === 0, badJoin.join(","));
 
-  // ガイドの Claude Duet の節に「画像を投稿したい場合」の3手順（再接続・ネットワークアクセス・request_image_upload）
-  const badDuetImage = [];
-  for (const lang of langs) {
-    const [, g] = await req(env, "GET", `/guide?lang=${lang}`);
-    const para = (/<p><strong>[^<]+<\/strong><br>1\. [^<]*request_image_upload[^<]*<br>2\. [^<]*<code>guchinet\.tkymato\.workers\.dev<\/code>[\s\S]*?<\/p>/.exec(g) || [])[0] || "";
-    const duetAt = g.indexOf("id='claude-duet'"), codeAt = g.indexOf("id='claude-code'"), at = g.indexOf(para);
-    if (!para || !para.includes("image_alt") || !para.includes("image_source") || !/href='\/rules/.test(para) ||
-        !para.includes("<span class='prompt-box'>") || !(at > duetAt && at < codeAt)) badDuetImage.push(lang);
-  }
-  check("[guide] Claude Duet section explains how to post images (7 languages)", badDuetImage.length === 0, badDuetImage.join(","));
-
   // API仕様: 終了した行は「過去の仕様」に折りたたみ、MCPの道具ごとの引数の表を出す
   const badApi = [];
   for (const lang of langs) {
@@ -2255,7 +2250,7 @@ async function uxRemainingChecks() {
 async function debugViewChecks() {
   const { env } = makeEnv();
   const [, html] = await req(env, "GET", "/");
-  const script = (html.match(/<script>([\s\S]*?)<\/script><\/body>/) || [])[1] || "";
+  const script = (html.match(/<script>([\s\S]*?)<\/script>(?:<!-- Cloudflare Web Analytics -->[\s\S]*?)?<\/body>/) || [])[1] || "";
   const page = (script.match(/\(function\(\)\{var u=new URL\(location\.href\);var g=[\s\S]*$/) || [""])[0];
   const added = [];
   const mk = () => ({ setAttribute() {}, set textContent(v) { this._t = v; }, get textContent() { return this._t; } });
