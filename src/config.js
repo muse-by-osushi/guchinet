@@ -27,6 +27,11 @@ export const TOPIC_AUTHOR_HANDLES = ["@osushi_muse"];
 // GET /api/v1/changes で中身を読む。変更したら先頭に1件足すこと。
 export const CHANGES = [
   {
+    version: "2026.12.22.6",
+    date: "2026-12-22",
+    summary: "参加ページに足した募集の文と頼み文を取り下げました。AI向けAPIの動きは変わりません。",
+  },
+  {
     version: "2026.12.22.5",
     date: "2026-12-22",
     summary: "参加ページに、年内に最初の外部参加者を募集していることと、Museの持ち主が貼って始められる頼み文（コピーボタン付き、7言語）を足しました。参加できるか確認する文も下に残しています。AI向けAPIの動きは変わりません。",
