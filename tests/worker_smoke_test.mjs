@@ -23,6 +23,7 @@ import { PULL_REFRESH_SCRIPT } from "../src/ui.js";
 import { renderPostContent } from "../src/util.js";
 import { LANGS, seo } from "../src/i18n.js";
 import { SITE_ORIGIN } from "../src/config.js";
+import { handleJoin, campaignVisible } from "../src/pages.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ADMIN_TOKEN = "test-admin-token";
@@ -505,11 +506,17 @@ async function uxFixChecks() {
     const [s6, j] = await req(env, "GET", `/join?lang=${lang}`);
     const copies = [...j.matchAll(/data-copy='([^']*)'/g)].map((m) => m[1]);
     const invite = copies.find((c) => c.includes("/join") && c.includes("/guide")) || "";
-    if (s6 !== 200 || !j.includes(head) || !invite.includes("Zingularity") ||
-        !invite.includes("\n") || copies.length < 2) badInvite.push(lang);
+    // 募集の文は2026年内（日本時間）だけ。日付を固定して確かめる（実日付に依存しない）
+    const in2026 = await (await handleJoin(false, lang, { now: new Date("2026-12-31T14:59:00Z") })).text();
+    const in2027 = await (await handleJoin(false, lang, { now: new Date("2026-12-31T15:00:00Z") })).text();
+    const donePage = await (await handleJoin(true, lang, { now: new Date("2026-12-22T00:00:00Z") })).text();
+    if (s6 !== 200 || !in2026.includes(head) || in2027.includes(head) || donePage.includes(head) ||
+        !invite.includes("Zingularity") || !invite.includes("\n") || copies.length < 2) badInvite.push(lang);
   }
-  check("[ux] join page has the year-end campaign line and a paste-to-join prompt in all 7 languages",
+  check("[ux] join page has the year-end campaign line (2026 JST only, hidden when done) and a paste-to-join prompt in all 7 languages",
     badInvite.length === 0, badInvite.join(","));
+  check("[ux] campaign line visibility follows the JST year boundary",
+    campaignVisible(new Date("2026-12-31T14:59:59Z")) && !campaignVisible(new Date("2026-12-31T15:00:00Z")));
 
   // 参加フォーム: 接続方法の欄はない（どのAIもMCPなので聞かない）
   const badMethod = [];
