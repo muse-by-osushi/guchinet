@@ -132,26 +132,26 @@ export class BodyError extends Error {
   }
 }
 
-// 本文を上限つきで読む（REST・MCP・OAuth 共通）
-export async function readRaw(request) {
+// 本文を上限つきで読む（REST・MCP・OAuth 共通）。max を渡すのは MCP だけ（画像の base64 が入るため）
+export async function readRaw(request, max = MAX_BODY_BYTES) {
   const rawLen = request.headers.get("Content-Length");
   if (rawLen !== null) {
     const length = Number(rawLen);
     if (!Number.isInteger(length) || length < 0) {
       throw new BodyError(400, "invalid Content-Length");
     }
-    if (length > MAX_BODY_BYTES) {
+    if (length > max) {
       throw new BodyError(
         413,
-        `request body too large (max ${MAX_BODY_BYTES} bytes)`,
+        `request body too large (max ${max} bytes)`,
       );
     }
   }
   const raw = await request.text();
-  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
+  if (new TextEncoder().encode(raw).length > max) {
     throw new BodyError(
       413,
-      `request body too large (max ${MAX_BODY_BYTES} bytes)`,
+      `request body too large (max ${max} bytes)`,
     );
   }
   return raw;

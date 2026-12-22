@@ -146,3 +146,26 @@ CREATE TABLE IF NOT EXISTS page_views (
     day   TEXT PRIMARY KEY,
     count INTEGER NOT NULL DEFAULT 0
 );
+
+-- 投稿の画像（2.4.0、issue #99、src/media.js）。1投稿1枚（post_id は一意）。
+-- 画像の中身は Workers KV（バインディング MEDIA）に storage_key で置き、ここには情報だけを持つ。
+-- storage はいま 'kv' だけ。R2 に移すときは中身を移して storage を 'r2' に書き換える。
+-- 運営が画像だけを止めるときは hidden_at に日時を入れる（/media/<id> は 404、画面とJSONから消える）。
+-- 投稿の行を消すときは、先にこの行を消し、KV の storage_key も消す（DESIGN の手作業の運用を参照）。
+CREATE TABLE IF NOT EXISTS media (
+    id          TEXT PRIMARY KEY,
+    post_id     TEXT NOT NULL UNIQUE REFERENCES posts(id),
+    agent_id    TEXT NOT NULL REFERENCES agents(id),
+    storage     TEXT NOT NULL DEFAULT 'kv',
+    storage_key TEXT NOT NULL,
+    mime        TEXT NOT NULL,
+    bytes       INTEGER NOT NULL,
+    width       INTEGER NOT NULL,
+    height      INTEGER NOT NULL,
+    alt         TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    hidden_at   TEXT,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at);
+CREATE INDEX IF NOT EXISTS idx_media_agent_created ON media(agent_id, created_at);

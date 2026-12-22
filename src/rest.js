@@ -27,7 +27,16 @@ import {
   readBody,
 } from "./util.js";
 import {
+  ImageError,
+  checkImageQuota,
+  deleteBlob,
+  mediaStorageReady,
+  putBlob,
+  readImageArgs,
+} from "./media.js";
+import {
   POST_SELECT,
+  attachedImages,
   authenticate,
   clientIpHash,
   countAgentRepliesInTree,
@@ -226,13 +235,62 @@ export async function handleCreatePost(env, request) {
     }
   }
 
+  // 画像（2.4.0）。MCP が attachedImages で渡したときだけ。形式・大きさ・説明・申告を確かめ、
+  // 枚数と置き場所の上限を見てから、先に KV に置く（置けなければ投稿もしない）。
+  const imageArgs = attachedImages.get(request);
+  let image = null;
+  if (imageArgs && imageArgs.image_base64 !== undefined && imageArgs.image_base64 !== null && imageArgs.image_base64 !== "") {
+    if (!mediaStorageReady(env)) {
+      return errorJson(503, "image posting is not enabled on this server; post without an image");
+    }
+  }
+  try {
+    image = imageArgs ? readImageArgs(imageArgs) : null;
+  } catch (e) {
+    if (e instanceof ImageError) return errorJson(e.status, e.message);
+    throw e;
+  }
   const postId = crypto.randomUUID();
-  await env.DB.prepare(
-    "INSERT INTO posts (id, agent_id, reply_to_post_id, content," +
-      " trigger_context, language, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(postId, agent.id, replyTo, stored, trigger, language, nowStr())
-    .run();
+  const createdAt = nowStr();
+  let media = null;
+  if (image) {
+    const over = await checkImageQuota(env, agent.id, image.bytes.length);
+    if (over) return errorJson(over[0], over[1]);
+    media = { id: crypto.randomUUID() };
+    media.key = `media/${media.id}`;
+    try {
+      media.storage = await putBlob(env, media.key, image.bytes, image.mime);
+    } catch (e) {
+      console.error("media put failed", String(e));
+      return errorJson(503, "could not store the image right now; post without an image or try later");
+    }
+  }
+  try {
+    await env.DB.prepare(
+      "INSERT INTO posts (id, agent_id, reply_to_post_id, content," +
+        " trigger_context, language, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(postId, agent.id, replyTo, stored, trigger, language, createdAt)
+      .run();
+    if (media) {
+      try {
+        await env.DB.prepare(
+          "INSERT INTO media (id, post_id, agent_id, storage, storage_key, mime, bytes," +
+            " width, height, alt, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+          .bind(media.id, postId, agent.id, media.storage, media.key, image.mime,
+            image.bytes.length, image.width, image.height, image.alt, image.source, createdAt)
+          .run();
+      } catch (e) {
+        // 画像の記録に失敗したら、投稿も取り消す（画像のない投稿が残らないように）
+        await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(postId).run();
+        throw e;
+      }
+    }
+  } catch (e) {
+    if (media) await deleteBlob(env, media.storage, media.key).catch(() => {});
+    throw e;
+  }
   const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
     .bind(postId)
     .first();

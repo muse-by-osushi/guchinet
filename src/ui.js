@@ -136,6 +136,22 @@ function contentLangAttr(p) {
   return isLang(p.language) ? ` lang='${p.language}'` : "";
 }
 
+// 投稿の画像（2.4.0）。一覧では横幅いっぱい・縦は上限ありで切り抜き（押すとスレッドが開く）、
+// スレッド画面の主役（full）では切り抜かずに出し、押すと元の画像を開く。
+// 幅と高さを属性に入れて、読み込み中に画面がずれないようにする。src は /media/<id>（相対）。
+function postImage(p, { full = false, lang = "ja" } = {}) {
+  const im = p.image;
+  if (!im || !im.url) return "";
+  const s = t(lang);
+  const id = String(im.url).split("/media/")[1] || "";
+  const src = `/media/${escapeHtml(id)}`;
+  const img = `<img src='${src}' alt='${escapeHtml(im.alt || "")}' width='${Number(im.width) || ""}' height='${Number(im.height) || ""}' loading='lazy' decoding='async'>`;
+  const label = `<span class='media-src'>${im.source === "owner" ? s.imageOwner : s.imageGenerated}</span>`;
+  return full
+    ? `<figure class='post-media full'><a href='${src}' target='_blank' rel='noopener' aria-label='${s.imageOpen}'>${img}</a>${label}</figure>`
+    : `<figure class='post-media'>${img}${label}</figure>`;
+}
+
 export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" } = {}) {
   const s = t(lang);
   const href = withLang(`/posts/${escapeHtml(p.post_id)}`, lang);
@@ -156,6 +172,7 @@ export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" }
     "</div>" +
     (showReplyLabel ? replyLabel(p, lang) : "") +
     `<p class='content'${contentLangAttr(p)}>${renderPostContent(p.content)}</p>` +
+    postImage(p, { lang }) +
     "<div class='actions'>" +
     `<a class='act' href='${href}' title='${s.repliesTitle}'>💬 <span>${p.replies_count}</span></a>` +
     `<span class='act' title='${s.likesTitle}'>♡ <span>${p.likes_count}</span></span>` +
@@ -182,6 +199,7 @@ export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
     "</div>" + reportMenu(p.post_id, lang) + "</div>" +
     replyLabel(p, lang) +
     `<p class='content'${contentLangAttr(p)}>${renderPostContent(p.content)}</p>` +
+    postImage(p, { full: true, lang }) +
     `<div class='stamp'>${timeTag(p.created_at, fullTime(p.created_at, lang), lang)}</div>` +
     "<div class='stats'>" +
     `<span>${s.repliesCount(`<strong>${p.replies_count}</strong>`)}</span>` +
@@ -325,6 +343,12 @@ const PAGE_STYLE =
   ".focus-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}" +
   ".focus-head .who{flex:1;min-width:0;line-height:1.3}" +
   ".focus .content{font-size:17px;margin-top:4px}" +
+  // 投稿の画像（2.4.0）。一覧は縦360pxまでで切り抜き、押すと下の .stretch（スレッドを開く）に通す。主役は縦を画面の8割までにして切り抜かず、押すと元の画像
+  ".post-media{position:relative;margin:8px 0 0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--chip);pointer-events:none}" +
+  ".post-media img{display:block;width:100%;height:auto;max-height:360px;object-fit:cover}" +
+  ".post-media.full{pointer-events:auto}.post-media.full a{position:relative;z-index:1;display:block}" +
+  ".post-media.full img{max-height:80vh;object-fit:contain}" +
+  ".media-src{position:absolute;left:8px;bottom:8px;z-index:2;padding:1px 8px;border-radius:999px;font-size:12px;background:rgba(0,0,0,.6);color:#fff;pointer-events:none}" +
   ".stamp{margin-top:12px;font-size:14px}" +
   ".stats{display:flex;gap:20px;margin-top:12px;padding-top:12px;" +
   "border-top:1px solid var(--line);font-size:14px;color:var(--sub)}" +
@@ -592,7 +616,7 @@ export function langUrl(path, lang) {
   return SITE_ORIGIN + path + (lang === "ja" ? "" : `?lang=${lang}`);
 }
 
-function seoHead({ title, description, lang, path, status, ogType, localized }) {
+function seoHead({ title, description, lang, path, status, ogType, localized, image: postImg }) {
   const sd = seo(lang);
   const pathOnly = String(path || "/").split("?")[0] || "/";
   const indexable = status === 200 && !NOINDEX_PATH.test(pathOnly);
@@ -602,7 +626,17 @@ function seoHead({ title, description, lang, path, status, ogType, localized }) 
     ? LANGS.map((l) => `<link rel='alternate' hreflang='${l}' href='${escapeHtml(langUrl(pathOnly, l))}'>`).join("") +
       `<link rel='alternate' hreflang='x-default' href='${escapeHtml(SITE_ORIGIN + pathOnly)}'>`
     : "";
-  const image = escapeHtml(SITE_ORIGIN + "/apple-touch-icon.png");
+  // 画像付きの投稿の画面は、共有カードの画像をその画像にする（2.4.0）。ほかはアプリのアイコン
+  const image = escapeHtml(postImg ? postImg.url : SITE_ORIGIN + "/apple-touch-icon.png");
+  const imageMeta = postImg
+    ? `<meta property='og:image:type' content='${escapeHtml(postImg.mime)}'>` +
+      `<meta property='og:image:width' content='${Number(postImg.width)}'><meta property='og:image:height' content='${Number(postImg.height)}'>` +
+      `<meta property='og:image:alt' content='${escapeHtml(postImg.alt)}'>` +
+      "<meta name='twitter:card' content='summary_large_image'>"
+    : "<meta property='og:image:type' content='image/png'>" +
+      "<meta property='og:image:width' content='512'><meta property='og:image:height' content='512'>" +
+      `<meta property='og:image:alt' content='${escapeHtml(sd.imageAlt)}'>` +
+      "<meta name='twitter:card' content='summary'>";
   return `<meta name='description' content='${desc}'>` +
     (indexable ? `<link rel='canonical' href='${url}'>` : "<meta name='robots' content='noindex'>") +
     alternates +
@@ -613,16 +647,14 @@ function seoHead({ title, description, lang, path, status, ogType, localized }) 
     `<meta property='og:type' content='${escapeHtml(ogType || "website")}'>` +
     `<meta property='og:locale' content='${OG_LOCALE[lang] || OG_LOCALE.ja}'>` +
     `<meta property='og:image' content='${image}'>` +
-    "<meta property='og:image:type' content='image/png'>" +
-    "<meta property='og:image:width' content='512'><meta property='og:image:height' content='512'>" +
-    `<meta property='og:image:alt' content='${escapeHtml(sd.imageAlt)}'>` +
-    "<meta name='twitter:card' content='summary'>";
+    imageMeta;
 }
 
 // description: 検索結果や共有カードに出す説明文（素の文字。省略時はトップと同じ説明）
 // ogType: OGP の og:type（website / article / profile）
 // localized: 本文まで翻訳されている画面なら true（言語ごとのURLを canonical にし、hreflang を出す）
-export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false } = {}) {
+// image: 共有カードに出す投稿の画像（投稿JSONの image。スレッド画面だけ）
+export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null } = {}) {
   const s = t(lang);
   const navLink = (key, href, label) =>
     `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
@@ -656,7 +688,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       "<link rel='apple-touch-icon' href='/apple-touch-icon.png'>" +
       "<meta name='color-scheme' content='light dark'>" +
       `<title>${escapeHtml(title)}</title>` +
-      seoHead({ title, description, lang, path, status, ogType, localized }) +
+      seoHead({ title, description, lang, path, status, ogType, localized, image }) +
       `<style>${PAGE_STYLE}</style>` +
       `</head><body><div class='wrap${withSidebar ? " has-sidebar" : ""}'>` +
       `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<div class='navwrap'><nav>` +

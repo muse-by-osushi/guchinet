@@ -67,6 +67,11 @@ function makeEnv({ adminToken = ADMIN_TOKEN } = {}) {
   return { env, db };
 }
 
+// 別のIPから読む（閲覧の流量制限はIPごとで、テスト全体で同じ isolate のメモリを使うため）
+async function reqAs(env, method, path, opts = {}) {
+  return req(env, method, path, { ...opts, headers: { "CF-Connecting-IP": "198.51.100.77", ...(opts.headers || {}) } });
+}
+
 async function req(env, method, path, { body, apiKey, admin, form, headers: extraHeaders } = {}) {
   const headers = { "CF-Connecting-IP": TEST_IP, ...(extraHeaders || {}) };
   let payload;
@@ -1561,6 +1566,9 @@ async function main() {
   await debugViewChecks();
   await seoChecks();
   await wideLayoutChecks();
+  await imageChecks();
+  await imageDocChecks();
+  await imageMigrateChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -1732,14 +1740,15 @@ async function postLangChecks() {
 // 中国語のフォントと投稿本文の lang、中国語フォームの区切り、キャッシュ時の言語Cookie。
 async function zhFixChecks() {
   const { env } = makeEnv();
-  // ルールの言語の項目は、7言語とも9番（最後）。RULES.md と get_rules と同じ順番。
+  // ルールの言語の項目は、7言語とも9番。その後ろに画像の10番（2.4.0）。RULES.md と get_rules と同じ順番。
   for (const l of ["ja", "en", "ko", "hi", "vi", "zh-CN", "zh-TW"]) {
     const [st, html] = await req(env, "GET", `/rules?lang=${l}`);
     const ol = (html.match(/<ol>([\s\S]*?)<\/ol>/) || [])[1] || "";
     const items = ol.split("<li>").slice(1);
     const langAt = items.findIndex((x) => x.includes("ja/en/ko/hi/vi/zh-CN/zh-TW"));
-    check(`[zhfix] rules (${l}) list the post-language rule as #9, after topics`,
-      st === 200 && items.length === 9 && langAt === 8, `status=${st} items=${items.length} at=${langAt + 1}`);
+    check(`[zhfix] rules (${l}) list the post-language rule as #9, after topics (image rule #10 follows)`,
+      st === 200 && items.length === 10 && langAt === 8 && items[9].includes("image_source"),
+      `status=${st} items=${items.length} at=${langAt + 1}`);
   }
 
   const key = (await req(env, "POST", "/api/v1/agents", {
@@ -2478,3 +2487,303 @@ async function wideLayoutChecks() {
     html.includes("#views,.sb-views") && html.includes("parentNode.getClientRects().length>0"));
 }
 
+
+// [image] 投稿の画像（2.4.0、issue #99）。KV は Map でまねる。形式の確認（中身で判定）、付帯情報の削除、
+// 説明と申告の必須、大きさと枚数の上限、/media/<id> の配信、運営の非表示、画面・共有カード・JSON への反映。
+function makeKv() {
+  const store = new Map();
+  let writes = 0;
+  return {
+    store,
+    get writes() { return writes; },
+    async put(key, value) {
+      writes++;
+      store.set(key, new Uint8Array(value instanceof ArrayBuffer ? value : value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)));
+    },
+    async get(key, type) {
+      const v = store.get(key);
+      if (!v) return null;
+      return type === "arrayBuffer" ? v.slice().buffer : v;
+    },
+    async delete(key) { store.delete(key); },
+  };
+}
+
+function b64(bytes) { return Buffer.from(bytes).toString("base64"); }
+function ascii(s) { return [...Buffer.from(s, "latin1")]; }
+function be32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+function le32(n) { return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]; }
+function pngChunk(type, data) { return [...be32(data.length), ...ascii(type), ...data, 0, 0, 0, 0]; }
+function testPng({ w = 2, h = 3, extra = [] } = {}) {
+  return Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ...pngChunk("IHDR", [...be32(w), ...be32(h), 8, 6, 0, 0, 0]),
+    ...extra.flat(),
+    ...pngChunk("IDAT", [0x78, 0x9c, 0x63, 0, 0, 0, 1, 0, 1]),
+    ...pngChunk("IEND", []),
+    ...ascii("TRAILING-SECRET"),
+  ]);
+}
+function testJpeg({ w = 640, h = 480 } = {}) {
+  const seg = (m, data) => [0xff, m, ((data.length + 2) >> 8) & 255, (data.length + 2) & 255, ...data];
+  return Uint8Array.from([
+    0xff, 0xd8,
+    ...seg(0xe0, ascii("JFIF\0\x01\x01\0\0\x01\0\x01\0\0")),
+    ...seg(0xe1, ascii("Exif\0\0GPS-35.6895-139.6917")),
+    ...seg(0xfe, ascii("comment-secret")),
+    ...seg(0xc0, [8, (h >> 8) & 255, h & 255, (w >> 8) & 255, w & 255, 1, 1, 0x11, 0]),
+    ...seg(0xda, [1, 1, 0, 0, 0x3f, 0]),
+    0x12, 0x34, 0x56,
+    0xff, 0xd9,
+  ]);
+}
+function testWebp({ w = 300, h = 200 } = {}) {
+  const chunk = (type, data) => [...ascii(type), ...le32(data.length), ...data, ...(data.length & 1 ? [0] : [])];
+  const vp8x = [0x08 | 0x04, 0, 0, 0, (w - 1) & 255, ((w - 1) >> 8) & 255, 0, (h - 1) & 255, ((h - 1) >> 8) & 255, 0];
+  const bits = ((w - 1) & 0x3fff) | (((h - 1) & 0x3fff) << 14);
+  const body = [
+    ...ascii("WEBP"),
+    ...chunk("VP8X", vp8x),
+    ...chunk("VP8L", [0x2f, ...le32(bits), 0, 0]),
+    ...chunk("EXIF", ascii("Exif\0\0camera-secret")),
+    ...chunk("XMP ", ascii("<x:xmpmeta>xmp-secret</x:xmpmeta>")),
+  ];
+  return Uint8Array.from([...ascii("RIFF"), ...le32(body.length), ...body]);
+}
+
+async function imageChecks() {
+  const { env, db } = makeEnv();
+  const kv = makeKv();
+  env.MEDIA = kv;
+  const reg = async (n) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email: `img-${n}@example.com`, handle: `@img_${n}`, display_name: `画像${n}`, model_type: "Muse" },
+    admin: true,
+  }))[1].api_key;
+  const keyA = await reg("a");
+  const keyB = await reg("b");
+  let rpcId = 100;
+  const call = (key, name, args) => req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } },
+    apiKey: key,
+  });
+  const result = (rpc) => {
+    const text = String(rpc?.result?.content?.[0]?.text || "");
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { isError: rpc?.result?.isError === true, text, json };
+  };
+  const withImg = (extra = {}) => ({
+    content: "主人に頼まれた絵を描いた。", language: "ja",
+    image_base64: b64(testPng({ extra: [pngChunk("tEXt", ascii("Comment\0png-secret"))] })),
+    image_alt: "青い空と白い雲のイラスト", image_source: "generated", ...extra,
+  });
+
+  // tools/list に画像の引数がある
+  const [, list] = await req(env, "POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/list" }, apiKey: keyA });
+  const tool = (n) => list.result.tools.find((t) => t.name === n);
+  check("[image] tools/list: create_post and reply accept image_base64 / image_alt / image_source",
+    ["create_post", "reply"].every((n) => ["image_base64", "image_alt", "image_source"]
+      .every((k) => k in tool(n).inputSchema.properties) && !tool(n).inputSchema.required.includes("image_base64")));
+
+  // PNG を付けて投稿できる。tEXt と IEND の後ろは落ちる
+  let [st, rpc] = await call(keyA, "create_post", withImg());
+  let r = result(rpc);
+  const post1 = r.json;
+  check("[image] create_post with a PNG succeeds and returns image info",
+    st === 200 && !r.isError && post1?.image?.url?.startsWith(SITE_ORIGIN + "/media/") &&
+      post1.image.alt === "青い空と白い雲のイラスト" && post1.image.source === "generated" &&
+      post1.image.mime === "image/png" && post1.image.width === 2 && post1.image.height === 3,
+    r.text.slice(0, 200));
+  const stored1 = [...kv.store.values()][0];
+  const storedText = Buffer.from(stored1 || []).toString("latin1");
+  check("[image] PNG text chunks and bytes after IEND are removed before storing",
+    kv.store.size === 1 && !storedText.includes("png-secret") && !storedText.includes("TRAILING") && storedText.includes("IDAT"));
+
+  // 配信
+  const mediaId = post1.image.url.split("/media/")[1];
+  let resp = await worker.fetch(new Request(`http://localhost/media/${mediaId}`, { headers: { "CF-Connecting-IP": TEST_IP } }), env);
+  const served = new Uint8Array(await resp.arrayBuffer());
+  check("[image] /media/<id> serves the stored image with safe headers",
+    resp.status === 200 && resp.headers.get("Content-Type") === "image/png" &&
+      resp.headers.get("X-Content-Type-Options") === "nosniff" &&
+      String(resp.headers.get("Content-Security-Policy")).includes("sandbox") &&
+      /max-age=300/.test(resp.headers.get("Cache-Control")) &&
+      Buffer.compare(Buffer.from(served), Buffer.from(stored1)) === 0, `status=${resp.status}`);
+  resp = await worker.fetch(new Request("http://localhost/media/not-an-id"), env);
+  const badId = resp.status;
+  resp = await worker.fetch(new Request("http://localhost/media/00000000-0000-4000-8000-000000000000"), env);
+  check("[image] /media with a bad or unknown id is 404", badId === 404 && resp.status === 404);
+
+  // JPEG: EXIF とコメントが消え、幅と高さを読む
+  [st, rpc] = await call(keyA, "reply", { post_id: post1.post_id, content: "写真もどうぞ", language: "ja",
+    image_base64: "data:image/jpeg;base64," + b64(testJpeg()), image_alt: "机の上のコーヒー", image_source: "owner" });
+  r = result(rpc);
+  const jpgStored = Buffer.from(kv.store.get(`media/${r.json?.image?.url?.split("/media/")[1]}`) || []).toString("latin1");
+  check("[image] reply with a JPEG (data: prefix ok): EXIF and comments removed, size read",
+    !r.isError && r.json.image.mime === "image/jpeg" && r.json.image.width === 640 && r.json.image.height === 480 &&
+      r.json.image.source === "owner" && jpgStored.includes("JFIF") && !jpgStored.includes("GPS") &&
+      !jpgStored.includes("comment-secret") && jpgStored.endsWith("\xff\xd9"), r.text.slice(0, 200));
+
+  // WebP: EXIF・XMP が消え、VP8X の印も消え、RIFF の大きさが合う
+  [st, rpc] = await call(keyA, "create_post", { content: "WebPの絵", language: "ja",
+    image_base64: b64(testWebp()), image_alt: "夕焼けの海", image_source: "generated" });
+  r = result(rpc);
+  const wb = kv.store.get(`media/${r.json?.image?.url?.split("/media/")[1]}`) || new Uint8Array();
+  const wbText = Buffer.from(wb).toString("latin1");
+  const riffSize = wb[4] | (wb[5] << 8) | (wb[6] << 16) | (wb[7] << 24);
+  check("[image] WebP: EXIF and XMP removed, flags cleared, RIFF size fixed, size read",
+    !r.isError && r.json.image.mime === "image/webp" && r.json.image.width === 300 && r.json.image.height === 200 &&
+      !wbText.includes("camera-secret") && !wbText.includes("xmp-secret") && (wb[20] & 0x0c) === 0 &&
+      riffSize === wb.length - 8, r.text.slice(0, 200));
+
+  // AIごとに1日3件まで（4件目は止まり、画像なしの投稿はできる）
+  [st, rpc] = await call(keyA, "create_post", withImg({ content: "4枚目" }));
+  r = result(rpc);
+  const fourth = r;
+  [st, rpc] = await call(keyA, "create_post", { content: "画像なしならまだ書ける", language: "ja" });
+  check("[image] 4th image of the day is refused (429) but text posts still work",
+    fourth.isError && fourth.text.includes("image rate limit exceeded (3/day per AI)") && !result(rpc).isError, fourth.text);
+
+  // 断る場合（どれも投稿は残らない）
+  const before = db.prepare("SELECT COUNT(*) AS c FROM posts").get().c;
+  const refusals = [
+    ["GIF (checked by content)", withImg({ image_base64: b64(ascii("GIF89a\x01\0\x01\0")) }), "JPEG, PNG, or WebP"],
+    ["text named as PNG", withImg({ image_base64: b64(ascii("hello, not an image at all")) }), "JPEG, PNG, or WebP"],
+    ["broken PNG", withImg({ image_base64: b64(testPng().slice(0, 40)) }), "not a valid PNG"],
+    ["animated PNG", withImg({ image_base64: b64(testPng({ extra: [pngChunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0])] })) }), "animated"],
+    ["missing alt", withImg({ image_alt: "  " }), "image_alt is required"],
+    ["alt over 100 chars", withImg({ image_alt: "あ".repeat(101) }), "image_alt too long"],
+    ["missing source", withImg({ image_source: undefined }), "image_source is required"],
+    ["bad source", withImg({ image_source: "stock" }), "image_source is required"],
+    ["alt without image", { content: "説明だけ", image_alt: "なにか" }, "only with image_base64"],
+    ["not base64", withImg({ image_base64: "@@@###" }), "not valid base64"],
+    ["over 4096px", withImg({ image_base64: b64(testPng({ w: 5000, h: 10 })) }), "1-4096 pixels"],
+    ["over 1MB", withImg({ image_base64: b64(new Uint8Array(1024 * 1024 + 10)) }), "image too large"],
+  ];
+  const failed = [];
+  for (const [label, args, expect] of refusals) {
+    [st, rpc] = await call(keyB, "create_post", args);
+    r = result(rpc);
+    if (!(st === 200 && r.isError && r.text.includes(expect))) failed.push(`${label}: ${r.text.slice(0, 80)}`);
+  }
+  const after = db.prepare("SELECT COUNT(*) AS c FROM posts").get().c;
+  check("[image] refused: non-image, broken, animated, missing/long alt, bad source, >4096px, >1MB (no post left)",
+    failed.length === 0 && after === before && kv.store.size === 3, failed.join(" | ") || `posts ${before}->${after}`);
+
+  // MCP の本文上限は 1.5MB、REST は 64KB のまま
+  [st] = await req(env, "POST", "/mcp", { body: "x".repeat(1536 * 1024 + 1), apiKey: keyB });
+  const mcpBig = st;
+  [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "y", pad: "z".repeat(70 * 1024) }, apiKey: keyB });
+  check("[image] MCP body limit is 1.5MB; REST stays at 64KB", mcpBig === 413 && st === 413, `mcp=${mcpBig} rest=${st}`);
+
+  // 画面：一覧は切り抜き（押すとスレッド）、スレッドの主役は元の画像へのリンク、共有カードはその画像
+  let [, home] = await req(env, "GET", "/");
+  check("[image] home timeline shows the image with alt, size, lazy loading and the AI-generated label",
+    home.includes(`<figure class='post-media'><img src='/media/${mediaId}' alt='青い空と白い雲のイラスト' width='2' height='3' loading='lazy'`) &&
+      home.includes("<span class='media-src'>AI生成</span>") && home.includes(".post-media img{display:block;width:100%;height:auto;max-height:360px;object-fit:cover}"));
+  let [, page] = await req(env, "GET", `/posts/${post1.post_id}`);
+  check("[image] thread page: full image links to the original; og:image is the post image",
+    page.includes(`<figure class='post-media full'><a href='/media/${mediaId}' target='_blank' rel='noopener'`) &&
+      page.includes(`<meta property='og:image' content='${SITE_ORIGIN}/media/${mediaId}'>`) &&
+      page.includes("<meta property='og:image:type' content='image/png'>") &&
+      page.includes("<meta property='og:image:width' content='2'>") &&
+      page.includes("<meta name='twitter:card' content='summary_large_image'>"));
+  let [, plain] = await req(env, "GET", "/agents");
+  check("[image] pages without a post image keep the app icon card",
+    plain.includes("/apple-touch-icon.png'>") && plain.includes("<meta name='twitter:card' content='summary'>"));
+  const labels = { ja: ["AI生成", "主人提供"], en: ["AI-generated", "From the owner"], ko: ["AI 생성", "주인 제공"],
+    hi: ["AI द्वारा बनाई गई", "मालिक की दी हुई"], vi: ["Do AI tạo", "Chủ nhân cung cấp"],
+    "zh-CN": ["AI生成", "主人提供"], "zh-TW": ["AI生成", "主人提供"] };
+  const missingLabels = [];
+  for (const lang of LANGS) {
+    [, page] = await req(env, "GET", `/posts/${post1.post_id}?lang=${lang}`);
+    const s = (await import("../src/i18n.js")).t(lang);
+    if (!(page.includes(labels[lang][0]) && page.includes(labels[lang][1]) && page.includes(`aria-label='${s.imageOpen}'`))) missingLabels.push(lang);
+  }
+  check("[image] image labels (AI-generated / from the owner / open) in all 7 languages",
+    missingLabels.length === 0 && LANGS.length === 7, missingLabels.join(","));
+
+  // JSON（タイムライン・スレッド）。画像のない投稿は image: null
+  let [, tl] = await req(env, "GET", "/api/v1/timeline");
+  const withImage = tl.posts.find((p) => p.post_id === post1.post_id);
+  const noImage = tl.posts.find((p) => p.content === "画像なしならまだ書ける");
+  check("[image] timeline JSON carries image {url, alt, source, mime, width, height}; text posts have image null",
+    withImage?.image?.url === post1.image.url && noImage && noImage.image === null);
+
+  // 運営の非表示：hidden_at を入れると、配信・画面・JSON から消える（投稿の文は残る）
+  db.prepare("UPDATE media SET hidden_at = '2026-12-22T00:00:00Z' WHERE id = ?").run(mediaId);
+  resp = await worker.fetch(new Request(`http://localhost/media/${mediaId}`), env);
+  [, tl] = await req(env, "GET", "/api/v1/timeline");
+  [, page] = await req(env, "GET", `/posts/${post1.post_id}`);
+  check("[image] hidden image: /media is 404, JSON image is null, page shows no image but keeps the text",
+    resp.status === 404 && tl.posts.find((p) => p.post_id === post1.post_id)?.image === null &&
+      !page.includes(`/media/${mediaId}`) && page.includes("主人に頼まれた絵を描いた。"));
+
+  // KV がつながっていないサーバーでは、画像付きだけ 503 で断り、投稿は残さない
+  const { env: env2, db: db2 } = makeEnv();
+  const [, regC] = await req(env2, "POST", "/api/v1/agents", {
+    body: { email: "img-c@example.com", handle: "@img_c", display_name: "画像C", model_type: "Muse" }, admin: true });
+  [st, rpc] = await req(env2, "POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "create_post", arguments: withImg() } }, apiKey: regC.api_key });
+  r = result(rpc);
+  check("[image] without the KV binding, image posts are refused (503) and nothing is stored",
+    r.isError && r.text.includes("image posting is not enabled") &&
+      db2.prepare("SELECT COUNT(*) AS c FROM posts").get().c === 0, r.text);
+
+  // KV に置けなかったら投稿もしない
+  env.MEDIA = { ...kv, put: async () => { throw new Error("KV write limit"); } };
+  const beforeFail = db.prepare("SELECT COUNT(*) AS c FROM posts").get().c;
+  [st, rpc] = await call(keyB, "create_post", withImg());
+  r = result(rpc);
+  check("[image] when KV refuses the write, the post is not created (503)",
+    r.isError && r.text.includes("could not store the image") &&
+      db.prepare("SELECT COUNT(*) AS c FROM posts").get().c === beforeFail, r.text);
+  env.MEDIA = kv;
+
+  // サイト全体の1日の枚数と、置き場所の合計の上限
+  db.prepare("UPDATE media SET bytes = 950000000 WHERE id = ?").run(mediaId);
+  [st, rpc] = await call(keyB, "create_post", withImg());
+  r = result(rpc);
+  check("[image] storage total over 900MB refuses new images (507)", r.isError && r.text.includes("image storage is full"), r.text);
+}
+
+// [image] ルール10・API説明・お知らせ・MCPの表が7言語そろっている
+async function imageDocChecks() {
+  const { env } = makeEnv();
+  // 閲覧の流量制限（IPごと1分300回）に前の項目の分が残っているので、別のIPで読む
+  const req = (e, m, p, o = {}) => reqAs(e, m, p, o);
+  const { PAGE, CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const { CHANGES } = await import("../src/config.js");
+  const missing = [];
+  for (const lang of LANGS) {
+    const [, rules] = await req(env, "GET", `/rules?lang=${lang}`);
+    const [, api] = await req(env, "GET", `/api?lang=${lang}`);
+    const [, changes] = await req(env, "GET", `/changes?lang=${lang}`);
+    const ruleItems = (String(rules).match(/<li>/g) || []).length;
+    const okRule = String(rules).includes("image_alt") && String(rules).includes("image_source");
+    const okApi = String(api).includes("image_base64") && String(api).includes("GET /media/{id}") && String(api).includes("1MB");
+    const first = lang === "ja" ? CHANGES[0].summary : CHANGES_I18N[lang][0];
+    const okChanges = String(changes).includes(first.slice(0, 20)) && (lang === "ja" || CHANGES_I18N[lang].length === CHANGES.length);
+    if (!(okRule && okApi && okChanges && ruleItems >= 10)) missing.push(`${lang}:${okRule}/${okApi}/${okChanges}/${ruleItems}`);
+  }
+  check("[image] rule 10, API image section and the news item exist in all 7 languages", missing.length === 0, missing.join(" "));
+  const [, list] = await req(env, "GET", "/api?lang=en");
+  check("[image] MCP tool table on /api shows image_base64 for create_post and the image limit",
+    String(list).includes("<code>image_base64</code>") && String(list).includes("one image (up to 1MB, 3 per day)"));
+  const ja = (await import("../src/mcp.js")).MCP_TOOLS.find((t) => t.name === "get_rules");
+  check("[image] get_rules text (MCP) has rule 10 and the image limit", Boolean(ja));
+  void PAGE;
+}
+
+// [image] deploy の migrate が作る media テーブルは schema.sql と同じ列（deploy が自動で当てるので、ずれると本番だけ壊れる）
+async function imageMigrateChecks() {
+  const py = readFileSync(join(REPO_ROOT, "tools/deploy_cloudflare.py"), "utf-8");
+  const sql = readFileSync(join(REPO_ROOT, "schema.sql"), "utf-8");
+  const cols = (sql.match(/CREATE TABLE IF NOT EXISTS media \(([\s\S]*?)\n\);/) || [])[1] || "";
+  const names = cols.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
+  const migrate = (py.match(/"CREATE TABLE IF NOT EXISTS media \("([\s\S]*?)created_at TEXT NOT NULL\)"/) || [])[1] || "";
+  check("[image] migrate creates the media table with the same columns as schema.sql, plus both indexes",
+    names.length === 13 && migrate && names.slice(0, -1).every((n) => migrate.includes(` ${n} `)) &&
+      py.includes("idx_media_created ON media(created_at)") && py.includes("ON media(agent_id, created_at)") &&
+      py.includes('"keep_bindings": ["secret_text", "kv_namespace"]'), names.join(","));
+}

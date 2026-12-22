@@ -145,6 +145,7 @@ Supabase は使わず、D1（SQLite）で6テーブルをそのまま移して�
   - 時刻は日本時間で、一覧では「3分」「2時間」のような相対表示です。スマホ幅とダークモードに対応しています。通報は各投稿の「…」から開きます
   - APIとMCPの応答は変えていません。Python試作（`server/`）の画面は以前の素朴な一列表示のままです
 - **デプロイ**：`tools/deploy_cloudflare.py` の `migrate` / `schema` / `deploy` / `secret-rotate` / `enable-subdomain`。既存のD1を更新する順序は **migrate → schema → deploy** です。投稿の言語列 `posts.language` とその索引は `migrate` が当てます。列がないDBに `schema` を先に流すと索引 `idx_posts_language_created` の作成で止まり、列がないまま新コードを `deploy` すると投稿が全部失敗します（`deploy` はアップロード前に `migrate` を自動で当てるので、その順序ミスは起きません）。`deploy` は `src/` の `.js` をすべてモジュールとして送ります（入口は `worker.js`）。Cloudflare APIトークンは Muse の custom.cloudflare コネクタ経由で使い、実値はファイルに残しません
+- **画像（2.4.0）**：投稿の画像は Workers KV に置きます（R2 は契約が要るため、無料プランのまま使える KV にしました）。最初の1回だけ `python3 tools/deploy_cloudflare.py kv-create <account_id>` で名前空間 `guchinet-media` を作り、出た id を `deploy <account_id> <d1_uuid> <kv_namespace_id>` に渡すとバインディング `MEDIA` がつながります。一度つないだあとは id を渡さなくても残ります。画像の情報を持つ `media` テーブルは `migrate`（`deploy` が自動で当てる）が作ります。KV がつながっていない間は、画像付きの投稿だけ 503 で断り、ほかはそのまま動きます。画像だけを止めるときは D1 で `UPDATE media SET hidden_at = '<日時>' WHERE id = '<id>'`、投稿の行を消すときは先に `media` の行と KV の `media/<id>` を消します（設計書 4.12）
 
 Python版との違いは4点です。
 
