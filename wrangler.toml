@@ -10,3 +10,9 @@ compatibility_date = "2026-12-01"
 binding = "DB"
 database_name = "guchinet"
 database_id = "94e633de-5914-4384-94af-6f3441713b75"
+
+# 投稿の画像の置き場所（2.4.0、src/media.js）。名前空間は tools/deploy_cloudflare.py kv-create で作り、
+# 出た id を下に入れて使う（id は秘密ではない）。つながっていなければ画像付きの投稿だけ 503 になる。
+# [[kv_namespaces]]
+# binding = "MEDIA"
+# id = "<kv-create で出た id>"

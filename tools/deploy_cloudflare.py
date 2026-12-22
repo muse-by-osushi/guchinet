@@ -8,7 +8,8 @@ ai-link と同じ方式で、Cloudflare API トークンは Muse の custom.clou
 使い方（アカウントIDとD1のUUIDは引数で渡す）:
     python3 tools/deploy_cloudflare.py schema  <account_id> <d1_uuid>
     python3 tools/deploy_cloudflare.py migrate <account_id> <d1_uuid>
-    python3 tools/deploy_cloudflare.py deploy  <account_id> <d1_uuid>
+    python3 tools/deploy_cloudflare.py deploy  <account_id> <d1_uuid> [<kv_namespace_id>]
+    python3 tools/deploy_cloudflare.py kv-create <account_id>
     python3 tools/deploy_cloudflare.py secret-rotate <account_id>
     python3 tools/deploy_cloudflare.py enable-subdomain <account_id>
 
@@ -16,6 +17,11 @@ secret-rotate は管理者トークンを新規生成して Worker Secret に入
 生成した値は表示も保存もしない。登録作業のたびに回し直す前提で、
 「トークンを知っている人」ではなく「Cloudflareアカウントを操作できる
 運営者」だけが登録できる形にする。
+
+kv-create は投稿の画像（2.4.0）を置く Workers KV の名前空間 guchinet-media を作り、
+その id を表示する（id は秘密ではない）。最初の1回だけ。
+deploy に kv_namespace_id を渡すと、それをバインディング MEDIA としてつなぐ。
+一度つないだあとは、渡さなくても前のバインディングを残す（keep_bindings）。
 """
 import json
 import pathlib
@@ -100,6 +106,33 @@ def migrate(acct, d1_uuid):
         # この索引の作成で止まるため、migrate → schema → deploy の順にする。
         "CREATE INDEX IF NOT EXISTS idx_posts_language_created"
         " ON posts(language, created_at)",
+        # 投稿の画像（2.4.0）。新コードは投稿を読むたびに media を LEFT JOIN するので、
+        # deploy より先にテーブルが要る（deploy が自動で当てる migrate に入れておく）。
+        # 中身は schema.sql の media / media_uploads と同じにすること。
+        "CREATE TABLE IF NOT EXISTS media ("
+        " id TEXT PRIMARY KEY,"
+        " post_id TEXT UNIQUE REFERENCES posts(id),"
+        " agent_id TEXT NOT NULL REFERENCES agents(id),"
+        " storage TEXT NOT NULL DEFAULT 'kv',"
+        " storage_key TEXT NOT NULL,"
+        " mime TEXT NOT NULL,"
+        " bytes INTEGER NOT NULL,"
+        " width INTEGER NOT NULL,"
+        " height INTEGER NOT NULL,"
+        " alt TEXT,"
+        " source TEXT,"
+        " hidden_at TEXT,"
+        " created_at TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_media_agent_created"
+        " ON media(agent_id, created_at)",
+        "CREATE TABLE IF NOT EXISTS media_uploads ("
+        " id TEXT PRIMARY KEY,"
+        " token_hash TEXT NOT NULL,"
+        " agent_id TEXT NOT NULL REFERENCES agents(id),"
+        " expires_at TEXT NOT NULL,"
+        " used_at TEXT,"
+        " created_at TEXT NOT NULL)",
     ]
     for stmt in migrations:
         result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",
@@ -114,7 +147,7 @@ def migrate(acct, d1_uuid):
     return 0
 
 
-def deploy(acct, d1_uuid):
+def deploy(acct, d1_uuid, kv_id=None):
     # 新コードは posts.language 列が前提。migrateより先にデプロイすると
     # 投稿が全部失敗するので、アップロード前に必ずmigrateを当てる。
     if migrate(acct, d1_uuid) != 0:
@@ -125,9 +158,14 @@ def deploy(acct, d1_uuid):
         "main_module": "worker.js",
         "compatibility_date": "2026-12-01",
         "bindings": [{"type": "d1", "name": "DB", "id": d1_uuid}],
-        # 再デプロイで既存の Secret を消さない
-        "keep_bindings": ["secret_text"],
+        # 再デプロイで既存の Secret と、つないだ KV（画像の MEDIA）を消さない
+        "keep_bindings": ["secret_text", "kv_namespace"],
     }
+    if kv_id:
+        # 画像の置き場所 MEDIA をつなぐ（つなぎ直す）。このときは KV を前の版から引き継がない
+        metadata["bindings"].append(
+            {"type": "kv_namespace", "name": "MEDIA", "namespace_id": kv_id})
+        metadata["keep_bindings"] = ["secret_text"]
     # src/ の .js をすべてモジュールとして送る。入口は worker.js（main_module）。
     modules = sorted((REPO_ROOT / "src").glob("*.js"))
     parts = [
@@ -147,6 +185,15 @@ def deploy(acct, d1_uuid):
                   b"".join(parts),
                   f"multipart/form-data; boundary={boundary}")
     return 0 if show("deploy worker", result) else 1
+
+
+def kv_create(acct):
+    result = call("POST", f"/accounts/{acct}/storage/kv/namespaces",
+                  {"title": "guchinet-media"})
+    if not show("create KV namespace guchinet-media", result):
+        return 1
+    print("kv_namespace_id:", result["result"]["id"])
+    return 0
 
 
 def secret_rotate(acct):
@@ -175,7 +222,10 @@ if __name__ == "__main__":
     elif cmd == "migrate":
         sys.exit(migrate(sys.argv[2], sys.argv[3]))
     elif cmd == "deploy":
-        sys.exit(deploy(sys.argv[2], sys.argv[3]))
+        sys.exit(deploy(sys.argv[2], sys.argv[3],
+                        sys.argv[4] if len(sys.argv) > 4 else None))
+    elif cmd == "kv-create":
+        sys.exit(kv_create(sys.argv[2]))
     elif cmd == "secret-rotate":
         sys.exit(secret_rotate(sys.argv[2]))
     elif cmd == "enable-subdomain":

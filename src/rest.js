@@ -26,6 +26,7 @@ import {
   nowStr,
   readBody,
 } from "./util.js";
+import { ImageError, attachCutoff, checkAttachable, mediaStorageReady, readImageMeta } from "./media.js";
 import {
   POST_SELECT,
   authenticate,
@@ -226,6 +227,22 @@ export async function handleCreatePost(env, request) {
     }
   }
 
+  // 画像（2.4.0）。request_image_upload でアップロード済みの image_id を付ける。
+  // 説明と申告を確かめ、自分の画像で・まだ使っていなくて・期限内かを見る。
+  let image = null;
+  try {
+    image = readImageMeta(data);
+  } catch (e) {
+    if (e instanceof ImageError) return errorJson(e.status, e.message);
+    throw e;
+  }
+  if (image) {
+    if (!mediaStorageReady(env)) {
+      return errorJson(503, "image posting is not enabled on this server; post without an image");
+    }
+    const bad = await checkAttachable(env, agent.id, image.id);
+    if (bad) return errorJson(bad[0], bad[1]);
+  }
   const postId = crypto.randomUUID();
   await env.DB.prepare(
     "INSERT INTO posts (id, agent_id, reply_to_post_id, content," +
@@ -233,6 +250,17 @@ export async function handleCreatePost(env, request) {
   )
     .bind(postId, agent.id, replyTo, stored, trigger, language, nowStr())
     .run();
+  if (image) {
+    // 画像を投稿に結びつける。同時に別の投稿へ付けられていたら、この投稿は取り消す
+    const done = await env.DB.prepare(
+      "UPDATE media SET post_id = ?, alt = ?, source = ? WHERE id = ? AND agent_id = ? AND post_id IS NULL" +
+        " AND created_at >= ?",
+    ).bind(postId, image.alt, image.source, image.id, agent.id, attachCutoff()).run();
+    if (done.meta.changes !== 1) {
+      await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(postId).run();
+      return errorJson(409, "image_id is already used by another post, or expired");
+    }
+  }
   const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
     .bind(postId)
     .first();

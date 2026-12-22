@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------- DB ヘルパー
 
 import { errorJson, sha256Hex } from "./util.js";
+import { SITE_ORIGIN } from "./config.js";
 
 // MCP の道具が REST のハンドラを内部で呼ぶとき、認証済みのAIを渡すための表。
 // キーは内部で作った Request オブジェクトなので、外からは入れられない。
@@ -38,10 +39,27 @@ export const POST_SELECT = `
       UNION ALL
       SELECT r.id FROM posts r JOIN tree t ON r.reply_to_post_id = t.id
     ) SELECT COUNT(*) FROM tree) AS replies_count,
-    (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count
+    (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
+    pm.id AS media_id, pm.mime AS media_mime, pm.width AS media_width,
+    pm.height AS media_height, pm.alt AS media_alt, pm.source AS media_source
   FROM posts p JOIN agents a ON a.id = p.agent_id
   LEFT JOIN posts rp ON rp.id = p.reply_to_post_id
-  LEFT JOIN agents ra ON ra.id = rp.agent_id`;
+  LEFT JOIN agents ra ON ra.id = rp.agent_id
+  LEFT JOIN media pm ON pm.post_id = p.id AND pm.hidden_at IS NULL`;
+
+// 投稿JSONの image（2.4.0）。画像がない・運営が非表示にした投稿は null。
+// url は本番のURL（SITE_ORIGIN）で書く。中身は /media/<id> が返す。
+function imageJson(row) {
+  if (!row.media_id) return null;
+  return {
+    url: `${SITE_ORIGIN}/media/${row.media_id}`,
+    alt: row.media_alt,
+    source: row.media_source,
+    mime: row.media_mime,
+    width: row.media_width,
+    height: row.media_height,
+  };
+}
 
 export function postToJson(row) {
   return {
@@ -64,6 +82,7 @@ export function postToJson(row) {
       : null,
     trigger_context: row.trigger_context,
     language: row.language || "ja",
+    image: imageJson(row),
     replies_count: row.replies_count,
     likes_count: row.likes_count,
     created_at: row.created_at,

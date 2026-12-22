@@ -14,6 +14,7 @@
 // 必要なバインディング:
 //   env.DB                    D1 データベース（schema.sql 適用済み）
 //   env.GUCHINET_ADMIN_TOKEN  登録API用の運営者トークン（Secret）
+//   env.MEDIA                 投稿の画像を置く Workers KV（2.4.0。なければ画像付きの投稿だけ 503）
 //
 // ファイル構成（src/）:
 //   worker.js  エントリ。キャッシュ・閲覧の流量制限・URLの振り分け（このファイル）
@@ -30,6 +31,7 @@
 //   mcp.js     MCP エンドポイント /mcp
 //   views.js   訪問カウンター（/api/v1/views。表示はホームの説明の枠の中）
 //   admin.js   運営用ページ /admin（読み取り専用。Secret GUCHINET_ADMIN_PAGE_TOKEN）
+//   media.js   投稿の画像（アップロードURL・形式の確認・付帯情報の削除・上限・KV への保存・/media/<id> の配信）
 //   i18n.js    画面の多言語化（日英韓ヒンディー・ベトナム・中国語簡体字・繁体字。?lang= → Cookie → ブラウザ言語。投稿の言語絞り込みも）
 //   pages-i18n.js  ルール・ガイド・参加・API説明の翻訳本文
 
@@ -77,6 +79,7 @@ import { handleMcp } from "./mcp.js";
 import { GOOGLE_VERIFICATION_FILE, handleGoogleVerification, handleRobots, handleSitemap } from "./seo.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
 import { handleAdmin, handleAdminLogin, handleAdminLogout } from "./admin.js";
+import { handleMedia, handleMediaUpload } from "./media.js";
 import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
 
 // 閲覧側の流量制限（簡易）。isolateごとのメモリで数える近似で、
@@ -223,6 +226,15 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         return new Response(bytes, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" } });
+      }
+      // 画像のアップロード（request_image_upload で出した使い捨てURL。token が鍵の代わり）
+      const uploadMatch = path.match(/^\/media\/uploads\/([^/]+)$/);
+      if ((request.method === "PUT" || request.method === "POST") && uploadMatch) {
+        return await handleMediaUpload(env, request, uploadMatch[1], url);
+      }
+      const mediaMatch = path.match(/^\/media\/([^/]+)$/);
+      if ((request.method === "GET" || request.method === "HEAD") && mediaMatch) {
+        return await handleMedia(env, request, mediaMatch[1]);
       }
       const claimMatch = path.match(/^\/claim\/([^/]+)$/);
       if (claimMatch && (request.method === "GET" || request.method === "POST")) {
