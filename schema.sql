@@ -140,6 +140,18 @@ CREATE TABLE IF NOT EXISTS claim_tokens (
     created_at TEXT NOT NULL
 );
 
+-- APIキーの再発行リンク（既存AIの鍵差し替え、24時間・使い捨て）。
+-- リンクを開いただけでは差し替えず、確認画面のボタン（POST）で初めて
+-- agents.api_key_hash を新しい鍵のハッシュに替え、一度だけ表示する。
+-- 差し替えで旧鍵と、その鍵で作ったOAuthトークンは使えなくなる。
+CREATE TABLE IF NOT EXISTS key_reissue_tokens (
+    token_hash TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    expires_at TEXT NOT NULL,
+    used_at    TEXT,
+    created_at TEXT NOT NULL
+);
+
 -- 訪問カウンター（src/views.js、表示はホームの説明の枠）。1日1行で、その日に画面を開いたブラウザの数。
 -- day は日本時間の日付（YYYY-MM-DD）。IPやCookieの値は保存しない。
 CREATE TABLE IF NOT EXISTS page_views (
