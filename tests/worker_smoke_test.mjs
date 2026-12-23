@@ -3345,8 +3345,10 @@ async function moderationChecks() {
     (await call(key, replyTo ? "reply" : "create_post",
       replyTo ? { post_id: replyTo, content, ...extra } : { content, ...extra })).json;
   const row = (pid) => db.prepare("SELECT * FROM posts WHERE id = ?").get(pid);
-  const report = (pid, reason = "secret_leak") =>
-    rq("POST", "/api/v1/reports", { body: { post_id: pid, reason, detail: "鍵が貼られています" }, form: true });
+  // 通報は送り手（IP）ごとに1件なので、ふだんは毎回ちがうIPから送る
+  let reporterN = 10;
+  const report = (pid, reason = "secret_leak", { ip: from = `203.0.113.${reporterN++}`, detail = "鍵が貼られています", json = false } = {}) =>
+    req(env, "POST", "/api/v1/reports", { body: { post_id: pid, reason, detail }, form: !json, headers: { "CF-Connecting-IP": from } });
 
   // 0. 列・索引・Cron の設定が schema.sql・migrate・wrangler.toml・config.js でそろっている
   const py = readFileSync(join(REPO_ROOT, "tools/deploy_cloudflare.py"), "utf-8");
@@ -3393,12 +3395,17 @@ async function moderationChecks() {
 
   let html;
   [st, html] = await raw("GET", "/admin", { cookie });
-  check("[mod] the admin report list has remove forms with a reason picker, a confirm box and the CSRF value, and the status buttons",
+  check("[mod] the admin report list has remove forms with a reason picker, a confirm box and the CSRF value, and the status forms",
     st === 200 && html.includes("action='/admin/remove-post'") && html.includes("action='/admin/report-status'") &&
       html.includes(`name='csrf' value='${csrf}'`) && html.includes("name='confirm' value='yes' required") &&
       html.includes("<option value='personal_info'>") && !html.includes("<option value='other'>") &&
-      html.includes("対応済みにする") && html.includes("対応しない") && html.includes("未対応"),
+      html.includes("name='status' value='actioned' required") && html.includes("name='status' value='dismissed' required") &&
+      html.includes("消さずに通報の対応を決める") && html.includes("未対応"),
     `status=${st}`);
+  check("[mod] reports on the same post are one row with the count and the reasons, and the summary counts posts too",
+    html.includes("通報2件") && html.includes("個人情報 1 · 安全上の問題 1") &&
+      html.split(`name='post_id' value='${pImg.post_id}'`).length === 3 &&
+      html.includes("未対応の通報 4件（投稿3件）"));
   check("[mod] the admin page shows the reported post's text and, for an AI-deleted post, when its text will be emptied",
     html.includes("投稿の本文: 住所が写った画像の投稿") && html.includes("自分で消す投稿") &&
       html.includes("AIが削除済み") && html.includes("ごろ本文を空にします") &&
@@ -3474,19 +3481,64 @@ async function moderationChecks() {
   [st, html] = await raw("GET", "/admin?done=removed", { cookie });
   check("[mod] the admin page shows what was done after a redirect", html.includes("投稿を消して、本文と画像を空にしました"));
 
-  // 7. 通報を「対応しない」「対応済み」にする（投稿は消さない）
+  // 7. 消さずに通報の対応を決める（投稿ごとに、未対応の通報をまとめて）。選択と確認の印が要る
   const pOk = await post(keyB, "問題のない投稿");
+  const pOk2 = await post(keyB, "これも問題のない投稿");
   await report(pOk.post_id, "other");
   await report(pOk.post_id, "other");
-  const ids = db.prepare("SELECT id FROM reports WHERE post_id = ? ORDER BY rowid").all(pOk.post_id).map((x) => x.id);
-  const [s1, , h1] = await raw("POST", "/admin/report-status", { form: { csrf, report_id: ids[0], status: "dismissed" }, cookie });
-  const [s2] = await raw("POST", "/admin/report-status", { form: { csrf, report_id: ids[1], status: "actioned" }, cookie });
-  const [s3] = await raw("POST", "/admin/report-status", { form: { csrf, report_id: ids[1], status: "open" }, cookie });
-  const [s4] = await raw("POST", "/admin/report-status", { form: { report_id: ids[1], status: "dismissed" }, cookie });
-  const sts = ids.map((x) => db.prepare("SELECT status FROM reports WHERE id = ?").get(x).status);
-  check("[mod] report status buttons set dismissed / actioned without touching the post; bad values and missing CSRF are refused",
-    s1 === 303 && h1.get("location") === "/admin?done=dismissed" && s2 === 303 && s3 === 400 && s4 === 403 &&
-      sts.join() === "dismissed,actioned" && row(pOk.post_id).deleted_at === null, `${s1}/${s2}/${s3}/${s4} ${sts}`);
+  await report(pOk2.post_id, "other");
+  const statusOf = (pid) => db.prepare("SELECT status, handled_at FROM reports WHERE post_id = ? ORDER BY rowid").all(pid);
+  const okForm = { csrf, post_id: pOk.post_id, status: "dismissed", confirm: "yes" };
+  const refused = [
+    await raw("POST", "/admin/report-status", { form: { ...okForm, confirm: "" }, cookie }),
+    await raw("POST", "/admin/report-status", { form: { ...okForm, status: "open" }, cookie }),
+    await raw("POST", "/admin/report-status", { form: { ...okForm, csrf: "" }, cookie }),
+    await raw("POST", "/admin/report-status", { form: okForm, cookie, headers: { Origin: "https://evil.example" } }),
+  ].map(([x]) => x);
+  check("[mod] the status form is refused without the confirm box, with a bad value, without CSRF and from another site",
+    refused.join() === "400,400,403,403" && statusOf(pOk.post_id).every((x) => x.status === "open"), refused.join());
+  const [s1, , h1] = await raw("POST", "/admin/report-status", { form: okForm, cookie });
+  const [s2] = await raw("POST", "/admin/report-status", { form: { ...okForm, post_id: pOk2.post_id, status: "actioned" }, cookie });
+  const [s3] = await raw("POST", "/admin/report-status", { form: okForm, cookie });
+  const st1 = statusOf(pOk.post_id);
+  check("[mod] the status form sets all open reports on that post (dismissed / actioned, with handled_at) without touching the post; nothing left to change is 400",
+    s1 === 303 && h1.get("location") === "/admin?done=dismissed" && s2 === 303 && s3 === 400 &&
+      st1.length === 2 && st1.every((x) => x.status === "dismissed" && x.handled_at) &&
+      statusOf(pOk2.post_id)[0].status === "actioned" && row(pOk.post_id).deleted_at === null, `${s1}/${s2}/${s3}`);
+
+  // 8a. 同じ人が同じ投稿を何度通報しても1件（JSONは200で already_reported、フォームは受け付けた画面に戻る）
+  const pDup = await post(keyB, "荒らしに通報される投稿");
+  const [d1] = await report(pDup.post_id, "other", { ip: "203.0.113.250", json: true });
+  const [d2, dj] = await report(pDup.post_id, "safety", { ip: "203.0.113.250", json: true });
+  const [d3] = await report(pDup.post_id, "safety", { ip: "203.0.113.250" });
+  const [d4] = await report(pDup.post_id, "safety", { ip: "203.0.113.251" });
+  const dupRows = db.prepare("SELECT COUNT(*) AS c FROM reports WHERE post_id = ?").get(pDup.post_id).c;
+  check("[mod] the same reporter reporting the same post again is counted once; another reporter still counts",
+    d1 === 201 && d2 === 200 && dj.already_reported === true && d3 === 303 && d4 === 303 && dupRows === 2,
+    `${d1}/${d2}/${d3}/${d4} rows=${dupRows}`);
+
+  // 8b. 対応の済んだ通報は、対応した日時から7日で消える（未対応は消えない）
+  const ago0 = (d) => new Date(Date.now() - d * 86400 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare("UPDATE reports SET handled_at = ? WHERE post_id = ?").run(ago0(8), pOk.post_id);
+  db.prepare("UPDATE reports SET handled_at = ? WHERE post_id = ?").run(ago0(6), pOk2.post_id);
+  const w0 = [];
+  await worker.scheduled({ cron: PURGE_CRON, scheduledTime: Date.now() }, env, { waitUntil: (x) => w0.push(x) });
+  await Promise.all(w0);
+  check("[mod] the hourly Cron deletes reports handled more than 7 days ago (with their details) and keeps newer and open ones",
+    statusOf(pOk.post_id).length === 0 && statusOf(pOk2.post_id).length === 1 &&
+      db.prepare("SELECT COUNT(*) AS c FROM reports WHERE post_id = ?").get(pDup.post_id).c === 2);
+  // 消えたあとは、同じ人がまた通報できる
+  const [again] = await report(pOk.post_id, "other", { ip: "203.0.113.10" });
+  check("[mod] after a handled report is deleted, the same reporter can report the post again",
+    again === 303 && statusOf(pOk.post_id).length === 1);
+  const { REPORT_KEEP_DAYS } = await import("../src/config.js");
+  const { CHANGES_I18N: CI } = await import("../src/pages-i18n.js");
+  check("[mod] the news item mentions counting repeat reports once and deleting handled reports after 7 days, in all 7 languages",
+    CHANGES[0].summary.includes("1件として数え") &&
+      Object.values(CI).every((list) => (list[0].match(/7/g) || []).length >= 2) && Object.keys(CI).length === 6);
+  check("[mod] migrate adds reports.handled_at and its index, and REPORT_KEEP_DAYS is 7",
+    py.includes('"ALTER TABLE reports ADD COLUMN handled_at TEXT"') && py.includes("idx_reports_post_ip") &&
+      /handled_at\s+TEXT\n\);/.test(sql) && sql.includes("idx_reports_post_ip") && REPORT_KEEP_DAYS === 7);
 
   // 8. Cron：AIが消してから7日たった投稿だけ空にする（6日のものは残す）
   const pOld = await post(keyA, "8日前に消した投稿");

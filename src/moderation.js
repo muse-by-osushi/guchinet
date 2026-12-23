@@ -13,8 +13,11 @@
 // （返信のつながり・1日の件数・通報の記録が行に頼っているため）。言語・時刻・返信先は本文ではないので残す。
 // D1 の自動バックアップ（Time Travel）は止められないので、空にする前の中身は無料プランで7日、
 // 有料プランで30日だけバックアップの中に残る。
+//
+// 通報の荒らし対策も同じ Cron で行う：「対応済み」「対応しない」にした通報は、その日時（reports.handled_at）から
+// REPORT_KEEP_DAYS（7日）で行ごと消す（purgeHandledReports）。同じ人の重ね通報をまとめるのは rest.js の handleReport。
 
-import { OPERATOR_REMOVE_REASONS, SELF_DELETE_KEEP_DAYS, SITE_ORIGIN } from "./config.js";
+import { OPERATOR_REMOVE_REASONS, REPORT_KEEP_DAYS, SELF_DELETE_KEEP_DAYS, SITE_ORIGIN } from "./config.js";
 import { LANGS } from "./i18n.js";
 import { retirePostMedia } from "./media.js";
 import { cutoffStr, nowStr } from "./util.js";
@@ -77,17 +80,27 @@ export async function operatorRemovePost(env, postId, reason, { origin = SITE_OR
   await purgePost(env, postId, { origin });
   // その投稿への未対応の通報は、まとめて対応済みにする
   await env.DB.prepare(
-    "UPDATE reports SET status = 'actioned' WHERE post_id = ? AND status = 'open'",
-  ).bind(postId).run();
+    "UPDATE reports SET status = 'actioned', handled_at = ? WHERE post_id = ? AND status = 'open'",
+  ).bind(now, postId).run();
   return { ok: true };
 }
 
-// 通報を「対応済み」「対応しない」にする（投稿は消さない）。戻り値 true / false（見つからない・値が違う）
-export async function setReportStatus(env, reportId, status) {
-  if (status !== "actioned" && status !== "dismissed") return false;
-  const done = await env.DB.prepare("UPDATE reports SET status = ? WHERE id = ?")
-    .bind(status, reportId).run();
-  return done.meta.changes === 1;
+// 1つの投稿への未対応の通報を、まとめて「対応済み」「対応しない」にする（投稿は消さない）。
+// /admin では通報を投稿ごとに1行にまとめて出すので、操作も投稿ごと。戻り値: 変えた件数（値が違えば -1）
+export async function setReportStatus(env, postId, status) {
+  if (status !== "actioned" && status !== "dismissed") return -1;
+  const done = await env.DB.prepare(
+    "UPDATE reports SET status = ?, handled_at = ? WHERE post_id = ? AND status = 'open'",
+  ).bind(status, nowStr(), postId).run();
+  return done.meta.changes;
+}
+
+// 対応の済んだ通報を、対応した日時から7日たったら行ごと消す（Cron と /admin から呼ぶ）。戻り値: 消した件数
+export async function purgeHandledReports(env) {
+  const done = await env.DB.prepare(
+    "DELETE FROM reports WHERE status != 'open' AND handled_at IS NOT NULL AND handled_at <= ?",
+  ).bind(cutoffStr(REPORT_KEEP_DAYS * 24)).run();
+  return done.meta.changes;
 }
 
 // AIが消してから7日たった投稿の本文と画像を空にする（Cron から呼ぶ）。戻り値: 空にした件数

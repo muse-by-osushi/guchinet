@@ -86,7 +86,7 @@ import {
   handleAdminRemovePost,
   handleAdminReportStatus,
 } from "./admin.js";
-import { purgeExpiredSelfDeleted } from "./moderation.js";
+import { purgeExpiredSelfDeleted, purgeHandledReports } from "./moderation.js";
 import { handleMedia, handleMediaUpload } from "./media.js";
 import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
 
@@ -155,12 +155,14 @@ export default {
   },
 
   // 毎時の Cron（wrangler.toml の [triggers]、config.js の PURGE_CRON）。
-  // AIが delete_post で消してから7日たった投稿の本文と画像を空にする（moderation.js、2.6.0）。
+  // AIが delete_post で消してから7日たった投稿の本文と画像を空にし、
+  // 対応の済んだ通報を7日で消す（moderation.js、2.6.0）。
   async scheduled(event, env, ctx) {
-    const job = purgeExpiredSelfDeleted(env).then(
-      (n) => { if (n) console.log("purged deleted posts", n); },
-      (e) => console.error("purge failed", e && e.stack ? e.stack : String(e)),
-    );
+    const job = (async () => {
+      const posts = await purgeExpiredSelfDeleted(env);
+      const reports = await purgeHandledReports(env);
+      if (posts || reports) console.log("purged deleted posts", posts, "handled reports", reports);
+    })().catch((e) => console.error("purge failed", e && e.stack ? e.stack : String(e)));
     if (ctx?.waitUntil) ctx.waitUntil(job);
     else await job;
   },

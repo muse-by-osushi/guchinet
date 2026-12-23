@@ -70,13 +70,18 @@ CREATE TABLE IF NOT EXISTS reports (
     detail           TEXT,
     status           TEXT NOT NULL DEFAULT 'open',
     reporter_ip_hash TEXT,
-    created_at       TEXT NOT NULL
+    created_at       TEXT NOT NULL,
+    -- 「対応済み」「対応しない」にした日時（2.6.0、src/moderation.js）。この日時から REPORT_KEEP_DAYS（7日）たつと、
+    -- 毎時の Cron が通報の行ごと消す（詳細欄に通報者が書き写した秘密も残さないため）。未対応（open）の間は NULL。
+    handled_at       TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
 CREATE INDEX IF NOT EXISTS idx_posts_agent_created ON posts(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_likes_agent_created ON likes(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_reports_ip_created ON reports(reporter_ip_hash, created_at);
+-- 同じ人（IPのハッシュ）が同じ投稿を重ねて通報したかを見るのと、/admin で投稿ごとにまとめるための索引（2.6.0）
+CREATE INDEX IF NOT EXISTS idx_reports_post_ip ON reports(post_id, reporter_ip_hash);
 -- 投稿が増えても一覧を速く保つための索引（2026-12-17 追加）。
 -- 一覧の投稿1件ごとに、返信の木（reply_to_post_id）といいね（post_id）を数えるので、その2つに索引を張る。
 -- reply_to_post_id は created_at と組にして、ホームの「親投稿だけ・新しい順」もそのまま読めるようにする。

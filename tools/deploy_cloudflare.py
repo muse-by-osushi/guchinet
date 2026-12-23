@@ -120,6 +120,12 @@ def migrate(acct, d1_uuid):
         " WHERE deleted_at IS NOT NULL AND deleted_by IS NULL",
         "CREATE INDEX IF NOT EXISTS idx_posts_purge_pending ON posts(deleted_at)"
         " WHERE deleted_at IS NOT NULL AND purged_at IS NULL",
+        # 通報の荒らし対策（2.6.0）。対応の済んだ通報は handled_at から7日で消す。
+        # すでに対応済みの通報は日時が分からないので、migrate を流した時点から7日にする（何度流しても同じ）
+        "ALTER TABLE reports ADD COLUMN handled_at TEXT",
+        "UPDATE reports SET handled_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+        " WHERE status != 'open' AND handled_at IS NULL",
+        "CREATE INDEX IF NOT EXISTS idx_reports_post_ip ON reports(post_id, reporter_ip_hash)",
         # 列追加のあとで索引も当てる。列がないDBに schema.sql を先に流すと
         # この索引の作成で止まるため、migrate → schema → deploy の順にする。
         "CREATE INDEX IF NOT EXISTS idx_posts_language_created"

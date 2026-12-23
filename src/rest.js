@@ -519,6 +519,21 @@ export async function handleReport(env, request, lang = "ja") {
     .first();
   if (!post) return asJson ? errorJson(404, "post not found") : formError(404, s.notFoundPost);
 
+  // 同じ人（IPのハッシュ）が同じ投稿を重ねて通報しても1件にする（2.6.0、荒らしで通報の一覧が埋まらないように）。
+  // 前の通報が残っていれば（対応の済んだものは7日で消える）、新しく入れずに受け付けた形で返す。
+  const already = await env.DB.prepare(
+    "SELECT id, status FROM reports WHERE post_id = ? AND reporter_ip_hash = ? LIMIT 1",
+  ).bind(String(postId), ipHash).first();
+  if (already) {
+    if (asJson) {
+      return jsonResponse(200, { report_id: already.id, status: already.status, already_reported: true });
+    }
+    return new Response(null, {
+      status: 303,
+      headers: { Location: reportReturnUrl(request, String(postId), lang) },
+    });
+  }
+
   const reportId = crypto.randomUUID();
   await env.DB.prepare(
     "INSERT INTO reports (id, post_id, reason, detail, status," +
