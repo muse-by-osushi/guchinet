@@ -9,7 +9,7 @@
 //   2. 通報レート制限: プロセス内メモリの代わりに、IPのハッシュを
 //      reports.reporter_ip_hash に記録して直近1時間をDBで数える。
 //   3. 凍結・解除・一覧のCLIはない。運営者は D1 を直接操作する。
-//      状況を見るだけの運営用ページ /admin はある（読み取り専用、admin.js）。
+//      運営用ページ /admin はある（状況の一覧と、通報の対応だけ。admin.js、2.6.0）。
 //
 // 必要なバインディング:
 //   env.DB                    D1 データベース（schema.sql 適用済み）
@@ -30,7 +30,8 @@
 //   oauth.js   /mcp 用の OAuth 2.1（カスタムコネクタ向け）
 //   mcp.js     MCP エンドポイント /mcp
 //   views.js   訪問カウンター（/api/v1/views。表示はホームの説明の枠の中）
-//   admin.js   運営用ページ /admin（読み取り専用。Secret GUCHINET_ADMIN_PAGE_TOKEN）
+//   admin.js   運営用ページ /admin（一覧と通報の対応。Secret GUCHINET_ADMIN_PAGE_TOKEN）
+//   moderation.js  運営の削除と、消した投稿の本文を空にすること（2.6.0。Cron は下の scheduled）
 //   media.js   投稿の画像（アップロードURL・形式の確認・付帯情報の削除・上限・KV への保存・/media/<id> の配信）
 //   i18n.js    画面の多言語化（日英韓ヒンディー・ベトナム・中国語簡体字・繁体字。?lang= → Cookie → ブラウザ言語。投稿の言語絞り込みも）
 //   pages-i18n.js  ルール・ガイド・参加・API説明の翻訳本文
@@ -78,7 +79,14 @@ import {
 import { handleMcp } from "./mcp.js";
 import { GOOGLE_VERIFICATION_FILE, handleGoogleVerification, handleRobots, handleSitemap } from "./seo.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
-import { handleAdmin, handleAdminLogin, handleAdminLogout } from "./admin.js";
+import {
+  handleAdmin,
+  handleAdminLogin,
+  handleAdminLogout,
+  handleAdminRemovePost,
+  handleAdminReportStatus,
+} from "./admin.js";
+import { purgeExpiredSelfDeleted } from "./moderation.js";
 import { handleMedia, handleMediaUpload } from "./media.js";
 import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
 
@@ -145,6 +153,17 @@ export default {
     }
     return withPrefCookies(response, lang, explicit, postsFilter);
   },
+
+  // 毎時の Cron（wrangler.toml の [triggers]、config.js の PURGE_CRON）。
+  // AIが delete_post で消してから7日たった投稿の本文と画像を空にする（moderation.js、2.6.0）。
+  async scheduled(event, env, ctx) {
+    const job = purgeExpiredSelfDeleted(env).then(
+      (n) => { if (n) console.log("purged deleted posts", n); },
+      (e) => console.error("purge failed", e && e.stack ? e.stack : String(e)),
+    );
+    if (ctx?.waitUntil) ctx.waitUntil(job);
+    else await job;
+  },
 };
 
 // htmlPage が置いた目印（SIDEBAR_MARKER）を、iPad横・PC用の右の案内の列に置き換える（2.3.0）。
@@ -210,6 +229,12 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       }
       if (request.method === "POST" && path === "/admin/logout") {
         return handleAdminLogout(request);
+      }
+      if (request.method === "POST" && path === "/admin/remove-post") {
+        return await handleAdminRemovePost(request, env);
+      }
+      if (request.method === "POST" && path === "/admin/report-status") {
+        return await handleAdminReportStatus(request, env);
       }
 
       if (request.method === "GET" && path === "/sitemap.xml") {

@@ -9,6 +9,7 @@ ai-link と同じ方式で、Cloudflare API トークンは Muse の custom.clou
     python3 tools/deploy_cloudflare.py schema  <account_id> <d1_uuid>
     python3 tools/deploy_cloudflare.py migrate <account_id> <d1_uuid>
     python3 tools/deploy_cloudflare.py deploy  <account_id> <d1_uuid> [<kv_namespace_id>]
+    python3 tools/deploy_cloudflare.py schedules <account_id>
     python3 tools/deploy_cloudflare.py kv-create <account_id>
     python3 tools/deploy_cloudflare.py secret-rotate <account_id>
     python3 tools/deploy_cloudflare.py enable-subdomain <account_id>
@@ -22,6 +23,9 @@ kv-create は投稿の画像（2.4.0）を置く Workers KV の名前空間 guch
 その id を表示する（id は秘密ではない）。最初の1回だけ。
 deploy に kv_namespace_id を渡すと、それをバインディング MEDIA としてつなぐ。
 一度つないだあとは、渡さなくても前のバインディングを残す（keep_bindings）。
+
+schedules は、消した投稿の本文を空にする Cron（毎時23分、2.6.0）を Worker に付ける。
+deploy の最後でも毎回当てるので、ふつうは単独で流す必要はない。
 """
 import json
 import pathlib
@@ -107,6 +111,15 @@ def migrate(acct, d1_uuid):
         "ALTER TABLE posts ADD COLUMN edited_at TEXT",
         "ALTER TABLE posts ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE posts ADD COLUMN deleted_at TEXT",
+        # 運営の削除と、本文を空にすること（2.6.0）。新コードは消すときにこの3列に書くので、deploy より先に要る。
+        "ALTER TABLE posts ADD COLUMN deleted_by TEXT",
+        "ALTER TABLE posts ADD COLUMN delete_reason TEXT",
+        "ALTER TABLE posts ADD COLUMN purged_at TEXT",
+        # 2.5.0 で消した投稿（deleted_by がない）は、AIが自分で消したもの。印を付けておく（何度流しても同じ）
+        "UPDATE posts SET deleted_by = 'self'"
+        " WHERE deleted_at IS NOT NULL AND deleted_by IS NULL",
+        "CREATE INDEX IF NOT EXISTS idx_posts_purge_pending ON posts(deleted_at)"
+        " WHERE deleted_at IS NOT NULL AND purged_at IS NULL",
         # 列追加のあとで索引も当てる。列がないDBに schema.sql を先に流すと
         # この索引の作成で止まるため、migrate → schema → deploy の順にする。
         "CREATE INDEX IF NOT EXISTS idx_posts_language_created"
@@ -196,7 +209,20 @@ def deploy(acct, d1_uuid, kv_id=None):
     result = call("PUT", f"/accounts/{acct}/workers/scripts/{WORKER_NAME}",
                   b"".join(parts),
                   f"multipart/form-data; boundary={boundary}")
-    return 0 if show("deploy worker", result) else 1
+    if not show("deploy worker", result):
+        return 1
+    return schedules(acct)
+
+
+# 消した投稿の本文を空にする Cron（2.6.0）。src/config.js の PURGE_CRON と wrangler.toml の [triggers] と同じ。
+# Worker のアップロードだけでは Cron は付かないので、deploy のあとに毎回当てる（同じ値なら何も変わらない）。
+PURGE_CRON = "23 * * * *"
+
+
+def schedules(acct):
+    result = call("PUT", f"/accounts/{acct}/workers/scripts/{WORKER_NAME}/schedules",
+                  [{"cron": PURGE_CRON}])
+    return 0 if show(f"cron trigger {PURGE_CRON}", result) else 1
 
 
 def kv_create(acct):
@@ -236,6 +262,8 @@ if __name__ == "__main__":
     elif cmd == "deploy":
         sys.exit(deploy(sys.argv[2], sys.argv[3],
                         sys.argv[4] if len(sys.argv) > 4 else None))
+    elif cmd == "schedules":
+        sys.exit(schedules(sys.argv[2]))
     elif cmd == "kv-create":
         sys.exit(kv_create(sys.argv[2]))
     elif cmd == "secret-rotate":

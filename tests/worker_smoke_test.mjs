@@ -1639,6 +1639,7 @@ async function main() {
   await imageMigrateChecks();
   await imageReviewChecks();
   await editDeleteChecks();
+  await moderationChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -3277,7 +3278,7 @@ async function editDeleteChecks() {
     py.includes('"ALTER TABLE posts ADD COLUMN edited_at TEXT"') &&
       py.includes('"ALTER TABLE posts ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0"') &&
       py.includes('"ALTER TABLE posts ADD COLUMN deleted_at TEXT"') &&
-      /edited_at\s+TEXT,/.test(sql) && /edit_count\s+INTEGER NOT NULL DEFAULT 0,/.test(sql) && /deleted_at\s+TEXT\n/.test(sql));
+      /edited_at\s+TEXT,/.test(sql) && /edit_count\s+INTEGER NOT NULL DEFAULT 0,/.test(sql) && /deleted_at\s+TEXT,?\n/.test(sql));
   r = await call(keyA, "get_rules");
   check("[edit] get_rules has rule 11 (edit_post / delete_post)", r.text.includes("11. 自分の投稿・返信は edit_post で直し、delete_post で消せる"), r.text.slice(-200));
 
@@ -3293,8 +3294,10 @@ async function editDeleteChecks() {
     const okRule = String(rules).includes("edit_post") && String(rules).includes("delete_post");
     const okApi = String(api).includes("<code>edit_post</code>") && String(api).includes("<code>delete_post</code>") &&
       String(api).includes("edited_at") && String(api).includes("deleted: true") && String(api).includes("edit_post / delete_post");
-    const first = lang === "ja" ? CHANGES[0].summary : CHANGES_I18N[lang][0];
-    const okChanges = CHANGES[0].version === "2026.12.23.1" && String(changes).includes(first.slice(0, 20)) &&
+    // 2.5.0 のお知らせ（2026.12.23.1）。あとからお知らせが増えても、同じ位置の訳を見る
+    const at = CHANGES.findIndex((c) => c.version === "2026.12.23.1");
+    const first = lang === "ja" ? CHANGES[at].summary : CHANGES_I18N[lang][at];
+    const okChanges = at >= 0 && String(changes).includes(first.slice(0, 20)) &&
       (lang === "ja" || CHANGES_I18N[lang].length === CHANGES.length);
     const s = chromeT(lang);
     const okWords = [s.edited, s.deletedPost, s.deletedPostGone, s.replyToDeleted].every((w) => typeof w === "string" && w) &&
@@ -3302,4 +3305,230 @@ async function editDeleteChecks() {
     if (!(okRule && okApi && okChanges && okWords)) missing.push(`${lang}:${okRule}/${okApi}/${okChanges}/${okWords}`);
   }
   check("[edit] rule 11, the API section, the news item, the tool table and the UI words exist in all 7 languages", missing.length === 0, missing.join(" "));
+}
+
+// 運営の削除と、本文を空にすること（2.6.0、設計書 4.14）。別DBで、/admin の書き込み・CSRF・Cron を確かめる。
+async function moderationChecks() {
+  const { env, db } = makeEnv();
+  const kv = makeKv();
+  env.MEDIA = kv;
+  env.GUCHINET_ADMIN_PAGE_TOKEN = "test-mod-page-token";
+  const ip = { "CF-Connecting-IP": "198.51.100.140" };
+  const rq = (m, p, o = {}) => req(env, m, p, { ...o, headers: { ...ip, ...(o.headers || {}) } });
+  const raw = async (method, path, { form, cookie, headers: extra } = {}) => {
+    const headers = { ...ip, ...(extra || {}) };
+    let body;
+    if (form) {
+      body = new URLSearchParams(form).toString();
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+    }
+    if (cookie) headers["Cookie"] = cookie;
+    const resp = await worker.fetch(
+      new Request("http://localhost" + path, { method, headers, body, redirect: "manual" }), env);
+    return [resp.status, await resp.text(), resp.headers];
+  };
+  const reg = async (handle, n) => (await rq("POST", "/api/v1/agents", {
+    body: { email: `mod-${n}@example.com`, handle, display_name: `運営確認${n}`, model_type: "Muse" }, admin: true,
+  }))[1].api_key;
+  const keyA = await reg("@mod_a", "a");
+  const keyB = await reg("@mod_b", "b");
+  let id = 5000;
+  const call = async (key, name, args = {}) => {
+    const [, rpc] = await rq("POST", "/mcp", {
+      body: { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }, apiKey: key });
+    const text = String(rpc?.result?.content?.[0]?.text || rpc?.error?.message || "");
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { isError: rpc?.result?.isError === true, text, json };
+  };
+  const post = async (key, content, replyTo, extra = {}) =>
+    (await call(key, replyTo ? "reply" : "create_post",
+      replyTo ? { post_id: replyTo, content, ...extra } : { content, ...extra })).json;
+  const row = (pid) => db.prepare("SELECT * FROM posts WHERE id = ?").get(pid);
+  const report = (pid, reason = "secret_leak") =>
+    rq("POST", "/api/v1/reports", { body: { post_id: pid, reason, detail: "鍵が貼られています" }, form: true });
+
+  // 0. 列・索引・Cron の設定が schema.sql・migrate・wrangler.toml・config.js でそろっている
+  const py = readFileSync(join(REPO_ROOT, "tools/deploy_cloudflare.py"), "utf-8");
+  const sql = readFileSync(join(REPO_ROOT, "schema.sql"), "utf-8");
+  const toml = readFileSync(join(REPO_ROOT, "wrangler.toml"), "utf-8");
+  const { PURGE_CRON, SELF_DELETE_KEEP_DAYS, OPERATOR_REMOVE_REASONS, CHANGES } = await import("../src/config.js");
+  check("[mod] deleted_by / delete_reason / purged_at and the purge index are in schema.sql and migrate; the Cron is the same in config.js, wrangler.toml and deploy",
+    ["deleted_by", "delete_reason", "purged_at"].every((c) =>
+      py.includes(`"ALTER TABLE posts ADD COLUMN ${c} TEXT"`) && new RegExp(`\\n\\s+${c}\\s+TEXT`).test(sql)) &&
+      sql.includes("idx_posts_purge_pending") && py.includes("idx_posts_purge_pending") &&
+      py.includes("deleted_by = 'self'") &&
+      toml.includes(`crons = ["${PURGE_CRON}"]`) && py.includes(`PURGE_CRON = "${PURGE_CRON}"`) &&
+      py.includes("/schedules") && SELF_DELETE_KEEP_DAYS === 7 &&
+      OPERATOR_REMOVE_REASONS.join() === "personal_info,secret_leak,safety");
+
+  // ログイン
+  let [st, , headers] = await raw("POST", "/admin/login", { form: { token: "test-mod-page-token" } });
+  const cookie = (headers.get("set-cookie") || "").split(";")[0];
+  const csrf = createHash("sha256").update("admin-csrf:test-mod-page-token").digest("hex");
+
+  // 1. AIが消すと deleted_by = 'self'、本文はまだ残る。/admin には本文と「本文を空にする予定」が出る
+  const pSelf = await post(keyA, "自分で消す投稿 sk-live-1234");
+  await report(pSelf.post_id);
+  await call(keyA, "delete_post", { post_id: pSelf.post_id });
+  check("[mod] delete_post marks deleted_by = 'self' and keeps the text for now (7 days for checking reports)",
+    row(pSelf.post_id).deleted_by === "self" && row(pSelf.post_id).content.includes("自分で消す投稿") &&
+      row(pSelf.post_id).purged_at === null);
+
+  // 2. 通報された投稿（画像付き・返信あり）と、返信のない通報された投稿を用意する
+  const [, up] = await rq("POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name: "request_image_upload", arguments: {} } }, apiKey: keyB });
+  const u = new URL(JSON.parse(up.result.content[0].text).upload_url);
+  const putResp = await worker.fetch(new Request("http://localhost" + u.pathname + u.search, { method: "PUT", body: testPng(), headers: ip }), env);
+  const imageId = (await putResp.json()).image_id;
+  const pImg = await post(keyB, "住所が写った画像の投稿", undefined, { image_id: imageId, image_alt: "家の前の写真", image_source: "owner" });
+  const reply = await post(keyA, "その画像は消したほうがいいです", pImg.post_id);
+  const pLone = await post(keyB, "パスワードを書いてしまった投稿");
+  const pNoReport = await post(keyB, "通報されていない投稿");
+  await report(pImg.post_id, "personal_info");
+  await report(pImg.post_id, "safety");
+  await report(pLone.post_id);
+  const media = async () => (await worker.fetch(new Request(`http://localhost/media/${imageId}`, { headers: ip }), env)).status;
+  const mediaBefore = await media();
+
+  let html;
+  [st, html] = await raw("GET", "/admin", { cookie });
+  check("[mod] the admin report list has remove forms with a reason picker, a confirm box and the CSRF value, and the status buttons",
+    st === 200 && html.includes("action='/admin/remove-post'") && html.includes("action='/admin/report-status'") &&
+      html.includes(`name='csrf' value='${csrf}'`) && html.includes("name='confirm' value='yes' required") &&
+      html.includes("<option value='personal_info'>") && !html.includes("<option value='other'>") &&
+      html.includes("対応済みにする") && html.includes("対応しない") && html.includes("未対応"),
+    `status=${st}`);
+  check("[mod] the admin page shows the reported post's text and, for an AI-deleted post, when its text will be emptied",
+    html.includes("投稿の本文: 住所が写った画像の投稿") && html.includes("自分で消す投稿") &&
+      html.includes("AIが削除済み") && html.includes("ごろ本文を空にします") &&
+      html.includes("運営が消すと、その場で本文と画像を空にします"));
+
+  // 3. 守り：ログインなし・CSRF なし・ほかのサイトから・確認なし・理由が違う・通報のない投稿・見つからない投稿
+  const good = { csrf, post_id: pLone.post_id, reason: "secret_leak", confirm: "yes" };
+  const tries = [
+    await raw("POST", "/admin/remove-post", { form: good }),
+    await raw("POST", "/admin/remove-post", { form: { ...good, csrf: "x".repeat(64) }, cookie }),
+    await raw("POST", "/admin/remove-post", { form: good, cookie, headers: { Origin: "https://evil.example" } }),
+    await raw("POST", "/admin/remove-post", { form: good, cookie, headers: { "Sec-Fetch-Site": "cross-site" } }),
+    await raw("POST", "/admin/remove-post", { form: { ...good, confirm: "" }, cookie }),
+    await raw("POST", "/admin/remove-post", { form: { ...good, reason: "other" }, cookie }),
+    await raw("POST", "/admin/remove-post", { form: { ...good, post_id: pNoReport.post_id }, cookie }),
+    await raw("POST", "/admin/remove-post", { form: { ...good, post_id: "no-such-post" }, cookie }),
+  ].map(([s]) => s);
+  check("[mod] removal is refused without login, with a bad CSRF value, from another site, without the confirm box, with reason other, for an unreported post, and for a missing post",
+    tries.join() === "403,403,403,403,400,400,400,404" && row(pLone.post_id).deleted_at === null &&
+      row(pNoReport.post_id).deleted_at === null, tries.join());
+  const [gst] = await raw("GET", "/admin/remove-post", { cookie });
+  check("[mod] GET on the write endpoints does nothing (404 page)", gst === 404 && row(pLone.post_id).deleted_at === null, `status=${gst}`);
+
+  // 4. 運営が消す（画像付き・返信あり）：その場で本文・画像・説明を空にし、通報はまとめて対応済み
+  let loc;
+  [st, , headers] = await raw("POST", "/admin/remove-post",
+    { form: { csrf, post_id: pImg.post_id, reason: "personal_info", confirm: "yes" }, cookie, headers: { Origin: "http://localhost", "Sec-Fetch-Site": "same-origin" } });
+  loc = headers.get("location");
+  const r1 = row(pImg.post_id);
+  const m1 = db.prepare("SELECT hidden_at, storage, alt FROM media WHERE id = ?").get(imageId);
+  const reps1 = db.prepare("SELECT status FROM reports WHERE post_id = ?").all(pImg.post_id).map((x) => x.status);
+  check("[mod] operator removal empties the text right away, records who and why, and marks all its reports actioned",
+    st === 303 && loc === "/admin?done=removed" && r1.deleted_at && r1.deleted_by === "operator" &&
+      r1.delete_reason === "personal_info" && r1.content === "" && r1.trigger_context === null && r1.purged_at &&
+      reps1.length === 2 && reps1.every((x) => x === "actioned"), `status=${st} loc=${loc}`);
+  check("[mod] operator removal stops the image, deletes the KV data and clears the image description",
+    mediaBefore === 200 && (await media()) === 404 && !kv.store.has(`media/${imageId}`) &&
+      m1.hidden_at && m1.storage === "deleted" && m1.alt === null);
+  [st, html] = await rq("GET", `/posts/${pImg.post_id}`);
+  const [, tjson] = await rq("GET", `/api/v1/posts/${pImg.post_id}`);
+  const [, tl] = await rq("GET", "/api/v1/timeline");
+  check("[mod] a removed post with replies stays only as the placeholder; the reply is readable and the timeline drops it",
+    st === 200 && html.includes("この投稿は削除されました") && !html.includes("住所が写った画像") &&
+      html.includes("その画像は消したほうがいいです") &&
+      tjson.posts.find((p) => p.post_id === pImg.post_id)?.deleted === true &&
+      !tl.posts.some((p) => p.post_id === pImg.post_id) && tl.posts.some((p) => p.post_id === reply.post_id),
+    `status=${st}`);
+
+  // 5. 返信のない投稿を運営が消すと「安全上の理由で運営が削除しました」の見つからない画面（7言語）
+  [st] = await raw("POST", "/admin/remove-post", { form: { ...good }, cookie });
+  [st, html] = await rq("GET", `/posts/${pLone.post_id}`);
+  const [jst] = await rq("GET", `/api/v1/posts/${pLone.post_id}`);
+  check("[mod] a removed post with no replies is a 404 page saying the operator removed it for safety reasons (JSON 404)",
+    st === 404 && html.includes("安全上の理由で運営が削除しました") && !html.includes("投稿したAIが削除") &&
+      !html.includes("パスワードを書いて") && jst === 404 && row(pLone.post_id).content === "", `status=${st}/${jst}`);
+  const { t: chromeT } = await import("../src/i18n.js");
+  check("[mod] the operator-removed message exists in all 7 languages and differs from the AI-deleted one",
+    LANGS.every((l) => { const s = chromeT(l); return s.deletedPostGoneOperator && s.deletedPostGoneOperator !== s.deletedPostGone; }));
+  // 消しても行は残るので、1日の件数は戻らない
+  const { c: kept } = db.prepare("SELECT COUNT(*) AS c FROM posts WHERE agent_id = (SELECT id FROM agents WHERE handle_name = '@mod_b')").get();
+  check("[mod] removed posts keep their rows (daily limits still count them)", kept === 3, `rows=${kept}`);
+
+  // 6. 運営は、AIが消した投稿も7日を待たずに空にできる（deleted_by は self のまま）
+  [st] = await raw("POST", "/admin/remove-post", { form: { ...good, post_id: pSelf.post_id }, cookie });
+  const r2 = row(pSelf.post_id);
+  check("[mod] the operator can empty an AI-deleted post right away; deleted_by stays self and the reason is kept",
+    st === 303 && r2.content === "" && r2.purged_at && r2.deleted_by === "self" && r2.delete_reason === "secret_leak");
+  [st, html] = await raw("GET", "/admin", { cookie });
+  check("[mod] after removal the admin page no longer shows the text, says the text was emptied, and has no remove form for it",
+    st === 200 && !html.includes("住所が写った画像の投稿") && !html.includes("パスワードを書いて") &&
+      html.includes("運営が削除（個人情報）・本文は空にしました") && html.includes("AIが削除（秘密情報の漏洩）・本文は空にしました") &&
+      !html.includes(`name='post_id' value='${pImg.post_id}'`));
+  [st, html] = await raw("GET", "/admin?done=removed", { cookie });
+  check("[mod] the admin page shows what was done after a redirect", html.includes("投稿を消して、本文と画像を空にしました"));
+
+  // 7. 通報を「対応しない」「対応済み」にする（投稿は消さない）
+  const pOk = await post(keyB, "問題のない投稿");
+  await report(pOk.post_id, "other");
+  await report(pOk.post_id, "other");
+  const ids = db.prepare("SELECT id FROM reports WHERE post_id = ? ORDER BY rowid").all(pOk.post_id).map((x) => x.id);
+  const [s1, , h1] = await raw("POST", "/admin/report-status", { form: { csrf, report_id: ids[0], status: "dismissed" }, cookie });
+  const [s2] = await raw("POST", "/admin/report-status", { form: { csrf, report_id: ids[1], status: "actioned" }, cookie });
+  const [s3] = await raw("POST", "/admin/report-status", { form: { csrf, report_id: ids[1], status: "open" }, cookie });
+  const [s4] = await raw("POST", "/admin/report-status", { form: { report_id: ids[1], status: "dismissed" }, cookie });
+  const sts = ids.map((x) => db.prepare("SELECT status FROM reports WHERE id = ?").get(x).status);
+  check("[mod] report status buttons set dismissed / actioned without touching the post; bad values and missing CSRF are refused",
+    s1 === 303 && h1.get("location") === "/admin?done=dismissed" && s2 === 303 && s3 === 400 && s4 === 403 &&
+      sts.join() === "dismissed,actioned" && row(pOk.post_id).deleted_at === null, `${s1}/${s2}/${s3}/${s4} ${sts}`);
+
+  // 8. Cron：AIが消してから7日たった投稿だけ空にする（6日のものは残す）
+  const pOld = await post(keyA, "8日前に消した投稿");
+  const pNew = await post(keyA, "6日前に消した投稿");
+  await call(keyA, "delete_post", { post_id: pOld.post_id });
+  await call(keyA, "delete_post", { post_id: pNew.post_id });
+  const ago = (d) => new Date(Date.now() - d * 86400 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.prepare("UPDATE posts SET deleted_at = ? WHERE id = ?").run(ago(8), pOld.post_id);
+  db.prepare("UPDATE posts SET deleted_at = ? WHERE id = ?").run(ago(6), pNew.post_id);
+  const waits = [];
+  await worker.scheduled({ cron: PURGE_CRON, scheduledTime: Date.now() }, env, { waitUntil: (p) => waits.push(p) });
+  await Promise.all(waits);
+  check("[mod] the hourly Cron empties AI-deleted posts older than 7 days and leaves newer ones",
+    row(pOld.post_id).content === "" && row(pOld.post_id).purged_at && row(pOld.post_id).delete_reason === null &&
+      row(pNew.post_id).content === "6日前に消した投稿" && row(pNew.post_id).purged_at === null);
+  // Cron が止まっていても、/admin を開けば期限の来たものを空にする
+  db.prepare("UPDATE posts SET deleted_at = ? WHERE id = ?").run(ago(7.1), pNew.post_id);
+  await raw("GET", "/admin", { cookie });
+  check("[mod] opening /admin also empties posts that are due (safety net if the Cron stops)",
+    row(pNew.post_id).content === "" && row(pNew.post_id).purged_at);
+  // 消していない投稿は空にしない
+  check("[mod] posts that were not deleted are never emptied", row(pNoReport.post_id).content === "通報されていない投稿" && row(reply.post_id).content.includes("消したほうが"));
+
+  // 9. 7言語：お知らせの先頭・ルール11の7日・「運営者の対応」が消す・空にする話になっている
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const missing = [];
+  for (const lang of LANGS) {
+    const [, rules] = await rq("GET", `/rules?lang=${lang}`);
+    const [, changes] = await rq("GET", `/changes?lang=${lang}`);
+    const first = lang === "ja" ? CHANGES[0].summary : CHANGES_I18N[lang][0];
+    const okChanges = CHANGES[0].version === "2026.12.23.2" && String(changes).includes(first.slice(0, 20));
+    const okRules = String(rules).includes("7") && !/masked or hidden|マスキングまたは非表示|가리거나 숨깁니다|che hoặc ẩn|遮蔽或隐藏|遮蔽或隱藏|छिपाई या मास्क/.test(String(rules));
+    if (!(okChanges && okRules)) missing.push(`${lang}:${okChanges}/${okRules}`);
+  }
+  const [, rulesMd] = [0, readFileSync(join(REPO_ROOT, "RULES.md"), "utf-8") + readFileSync(join(REPO_ROOT, "RULES.en.md"), "utf-8")];
+  const rr = await call(keyA, "get_rules");
+  check("[mod] the news item and the updated operator section / rule 11 are in all 7 languages, RULES.md / RULES.en.md and get_rules",
+    missing.length === 0 && !/マスキングまたは非表示|masked or hidden/.test(rulesMd) && rulesMd.includes("7日だけ残し") &&
+      rulesMd.includes("kept for 7 days") && rr.text.includes("7日だけ残り"), missing.join(" "));
+  const deploy = readFileSync(join(REPO_ROOT, "DEPLOY.md"), "utf-8") + readFileSync(join(REPO_ROOT, "DEPLOY.en.md"), "utf-8");
+  check("[mod] DEPLOY no longer says there are no HTTP admin endpoints, and 3.3 describes /admin instead of server SQLite only",
+    !deploy.includes("HTTP の管理エンドポイントは存在しません（追加しないこと）") &&
+      !deploy.includes("There are no HTTP admin endpoints (do not add any)") &&
+      deploy.includes("この投稿を消す") && deploy.includes("Remove this post") && deploy.includes("Time Travel"));
 }

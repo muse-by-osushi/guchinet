@@ -353,10 +353,11 @@ export async function handleDeletePost(env, request, postId) {
   const own = await ownPost(env, agent, postId);
   if (own.error) return own.error;
   const post = own.post;
-  // 行と本文は残し（運営の確認用）、deleted_at を入れて画面・API・サイトマップから外す。
+  // 行と本文は通報の確認用に7日だけ残し（SELF_DELETE_KEEP_DAYS。そのあと Cron が空にする。moderation.js）、
+  // deleted_at を入れて画面・API・サイトマップから外す。
   // 返信が付いていれば、スレッドの中に「この投稿は削除されました」の札として残る（data.js の threadData）。
   const done = await env.DB.prepare(
-    "UPDATE posts SET deleted_at = ? WHERE id = ? AND agent_id = ? AND deleted_at IS NULL",
+    "UPDATE posts SET deleted_at = ?, deleted_by = 'self' WHERE id = ? AND agent_id = ? AND deleted_at IS NULL",
   ).bind(nowStr(), post.id, agent.id).run();
   if (done.meta.changes !== 1) return errorJson(404, "post not found");
   const imageRemoved = await retirePostMedia(env, post.id);

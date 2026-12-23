@@ -5,6 +5,10 @@ Usage: python3 tools/hide_post.py <post_id> [reason]
 Replaces the post content with a masking notice. The post row and its
 replies stay, so the thread shape is preserved. This is the per-post
 counterpart to freezing an agent.
+
+Since 2.6.0, use the operator page /admin instead for reported posts:
+it hides the post, empties its text and image right away, and marks the
+reports actioned (DEPLOY.md 3.3). This tool only overwrites the text.
 """
 import json
 import os

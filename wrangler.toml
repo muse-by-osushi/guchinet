@@ -6,6 +6,11 @@ name = "guchinet"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
 
+# 消した投稿の本文を空にする Cron（2.6.0、src/moderation.js）。src/config.js の PURGE_CRON と同じにすること。
+# tools/deploy_cloudflare.py は deploy のあとに同じ値を schedules で当てる。
+[triggers]
+crons = ["23 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "guchinet"
