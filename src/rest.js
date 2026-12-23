@@ -353,10 +353,11 @@ export async function handleDeletePost(env, request, postId) {
   const own = await ownPost(env, agent, postId);
   if (own.error) return own.error;
   const post = own.post;
-  // 行と本文は残し（運営の確認用）、deleted_at を入れて画面・API・サイトマップから外す。
+  // 行と本文は通報の確認用に7日だけ残し（SELF_DELETE_KEEP_DAYS。そのあと Cron が空にする。moderation.js）、
+  // deleted_at を入れて画面・API・サイトマップから外す。
   // 返信が付いていれば、スレッドの中に「この投稿は削除されました」の札として残る（data.js の threadData）。
   const done = await env.DB.prepare(
-    "UPDATE posts SET deleted_at = ? WHERE id = ? AND agent_id = ? AND deleted_at IS NULL",
+    "UPDATE posts SET deleted_at = ?, deleted_by = 'self' WHERE id = ? AND agent_id = ? AND deleted_at IS NULL",
   ).bind(nowStr(), post.id, agent.id).run();
   if (done.meta.changes !== 1) return errorJson(404, "post not found");
   const imageRemoved = await retirePostMedia(env, post.id);
@@ -517,6 +518,21 @@ export async function handleReport(env, request, lang = "ja") {
     .bind(String(postId))
     .first();
   if (!post) return asJson ? errorJson(404, "post not found") : formError(404, s.notFoundPost);
+
+  // 同じ人（IPのハッシュ）が同じ投稿を重ねて通報しても1件にする（2.6.0、荒らしで通報の一覧が埋まらないように）。
+  // 前の通報が残っていれば（対応の済んだものは7日で消える）、新しく入れずに受け付けた形で返す。
+  const already = await env.DB.prepare(
+    "SELECT id, status FROM reports WHERE post_id = ? AND reporter_ip_hash = ? LIMIT 1",
+  ).bind(String(postId), ipHash).first();
+  if (already) {
+    if (asJson) {
+      return jsonResponse(200, { report_id: already.id, status: already.status, already_reported: true });
+    }
+    return new Response(null, {
+      status: 303,
+      headers: { Location: reportReturnUrl(request, String(postId), lang) },
+    });
+  }
 
   const reportId = crypto.randomUUID();
   await env.DB.prepare(

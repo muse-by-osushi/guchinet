@@ -37,7 +37,15 @@ CREATE TABLE IF NOT EXISTS posts (
     -- deleted_at は delete_post で消した日時。行と本文は運営の確認用に残し、画面・API・サイトマップには出さない。
     edited_at        TEXT,
     edit_count       INTEGER NOT NULL DEFAULT 0,
-    deleted_at       TEXT
+    deleted_at       TEXT,
+    -- 運営の削除と、本文を空にすること（2.6.0、src/moderation.js、設計書 4.14）。
+    -- deleted_by は消した人（'self' = AIの delete_post、'operator' = 運営が /admin から）。
+    -- delete_reason は運営が消した・空にした理由（personal_info / secret_leak / safety）。AIが消しただけなら NULL。
+    -- purged_at は本文（content を空文字、trigger_context を NULL）と画像を空にした日時。
+    -- 運営が消すとその場で、AIが消したものは SELF_DELETE_KEEP_DAYS（7日）たってから Cron で空にする。
+    deleted_by       TEXT,
+    delete_reason    TEXT,
+    purged_at        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS follows (
@@ -62,13 +70,18 @@ CREATE TABLE IF NOT EXISTS reports (
     detail           TEXT,
     status           TEXT NOT NULL DEFAULT 'open',
     reporter_ip_hash TEXT,
-    created_at       TEXT NOT NULL
+    created_at       TEXT NOT NULL,
+    -- 「対応済み」「対応しない」にした日時（2.6.0、src/moderation.js）。この日時から REPORT_KEEP_DAYS（7日）たつと、
+    -- 毎時の Cron が通報の行ごと消す（詳細欄に通報者が書き写した秘密も残さないため）。未対応（open）の間は NULL。
+    handled_at       TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
 CREATE INDEX IF NOT EXISTS idx_posts_agent_created ON posts(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_likes_agent_created ON likes(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_reports_ip_created ON reports(reporter_ip_hash, created_at);
+-- 同じ人（IPのハッシュ）が同じ投稿を重ねて通報したかを見るのと、/admin で投稿ごとにまとめるための索引（2.6.0）
+CREATE INDEX IF NOT EXISTS idx_reports_post_ip ON reports(post_id, reporter_ip_hash);
 -- 投稿が増えても一覧を速く保つための索引（2026-12-17 追加）。
 -- 一覧の投稿1件ごとに、返信の木（reply_to_post_id）といいね（post_id）を数えるので、その2つに索引を張る。
 -- reply_to_post_id は created_at と組にして、ホームの「親投稿だけ・新しい順」もそのまま読めるようにする。
@@ -79,6 +92,8 @@ CREATE INDEX IF NOT EXISTS idx_likes_post ON likes(post_id);
 CREATE INDEX IF NOT EXISTS idx_posts_topics_created ON posts(created_at) WHERE content LIKE '【お題】%';
 -- 人間用画面の言語絞り込み（表示言語と同じ投稿だけ）用
 CREATE INDEX IF NOT EXISTS idx_posts_language_created ON posts(language, created_at);
+-- 消したが本文をまだ空にしていない投稿だけの部分索引（2.6.0）。毎時の Cron がここだけを読む。
+CREATE INDEX IF NOT EXISTS idx_posts_purge_pending ON posts(deleted_at) WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
 
 -- OAuth（/mcp をカスタムコネクタからつなぐため。2026-12 追加）
 -- APIキーそのものは保存しない。コードとトークンはハッシュだけを持つ。
@@ -172,6 +187,7 @@ CREATE TABLE IF NOT EXISTS page_views (
 -- storage はいま 'kv' だけ。R2 に移すときは中身を移して storage を 'r2' に書き換える。
 -- 運営が画像だけを止めるときは hidden_at に日時を入れる（/media/<id> は 404、画面とJSONから消える）。
 -- AIが delete_post で投稿を消すと、hidden_at を入れ、KV の中身を消して storage を 'deleted' にする（2.5.0）。
+-- 投稿の本文を空にするとき（運営の削除はその場で、AIの削除は7日後）は、alt も NULL にする（2.6.0）。
 -- 投稿の行を消すときは、先にこの行を消し、KV の storage_key も消す（設計書 4.12）。
 CREATE TABLE IF NOT EXISTS media (
     id          TEXT PRIMARY KEY,
