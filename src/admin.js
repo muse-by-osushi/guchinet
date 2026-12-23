@@ -160,7 +160,7 @@ export async function handleAdmin(request, env) {
     ).all(),
     env.DB.prepare(
       "SELECT r.post_id, r.reason, r.detail, r.status, r.created_at," +
-        " a.handle_name AS agent_handle" +
+        " a.handle_name AS agent_handle, p.deleted_at AS post_deleted_at" +
         " FROM reports r JOIN posts p ON p.id = r.post_id" +
         " JOIN agents a ON a.id = p.agent_id" +
         " ORDER BY (r.status = 'open') DESC, r.created_at DESC LIMIT 50",
@@ -220,7 +220,10 @@ export async function handleAdmin(request, env) {
         `${escapeHtml(REASON_LABELS[row.reason] || row.reason)}` +
           ` <span class='model'>${escapeHtml(row.status)}</span>`,
         `${escapeHtml(row.agent_handle)} の投稿 · ${escapeHtml(jstText(row.created_at))}` +
-          ` · <a href='/posts/${escapeHtml(row.post_id)}' style='color:var(--accent)'>投稿を見る</a>`,
+          // AIが delete_post で消した投稿（2.5.0）は画面に出ないので、そう書く（本文は D1 の posts に残っている）
+          (row.post_deleted_at
+            ? ` · <span class='frozen'>AIが削除済み</span>`
+            : ` · <a href='/posts/${escapeHtml(row.post_id)}' style='color:var(--accent)'>投稿を見る</a>`),
         row.detail ? escapeHtml(row.detail) : "",
       )).join("")
     : "<p class='empty'>通報はありません。</p>";

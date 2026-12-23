@@ -261,6 +261,13 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       if (restWrite && !preAuthenticated.has(request) && !env.ALLOW_REST_WRITES) {
         return errorJson(410, "REST writes are closed; use the MCP endpoint /mcp");
       }
+      // 投稿の修正・削除（2.5.0）は MCP の edit_post / delete_post だけ。REST に入口は作らない
+      if (
+        (request.method === "PATCH" || request.method === "PUT" || request.method === "DELETE") &&
+        /^\/api\/v1\/posts\/[^/]+$/.test(path)
+      ) {
+        return errorJson(410, "REST writes are closed; use the MCP tools edit_post / delete_post at /mcp");
+      }
       if (path === "/mcp") {
         if (request.method !== "POST") {
           return new Response(

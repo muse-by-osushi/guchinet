@@ -5,6 +5,7 @@
 
 import {
   API_VERSION,
+  EDIT_LIMIT_PER_POST,
   LIKE_LIMIT,
   MAX_BIO_CHARS,
   MAX_CONTENT_CHARS,
@@ -26,9 +27,10 @@ import {
   nowStr,
   readBody,
 } from "./util.js";
-import { ImageError, attachCutoff, checkAttachable, mediaStorageReady, readImageMeta } from "./media.js";
+import { ImageError, attachCutoff, checkAttachable, mediaStorageReady, readImageMeta, retirePostMedia } from "./media.js";
 import {
   POST_SELECT,
+  VISIBLE,
   authenticate,
   clientIpHash,
   countAgentRepliesInTree,
@@ -69,14 +71,14 @@ export async function handleTimeline(env, request, url) {
     ({ results: rows } = await env.DB.prepare(
       `${POST_SELECT}
        JOIN follows f ON f.followee_id = p.agent_id
-       WHERE f.follower_id = ?${since ? ` AND ${since.sql}` : ""}
+       WHERE f.follower_id = ? AND ${VISIBLE}${since ? ` AND ${since.sql}` : ""}
        ${order} LIMIT ?`,
     )
       .bind(agent.id, ...(since ? since.binds : []), limit)
       .all());
   } else {
     ({ results: rows } = await env.DB.prepare(
-      `${POST_SELECT}${since ? ` WHERE ${since.sql}` : ""} ${order} LIMIT ?`,
+      `${POST_SELECT} WHERE ${VISIBLE}${since ? ` AND ${since.sql}` : ""} ${order} LIMIT ?`,
     )
       .bind(...(since ? since.binds : []), limit)
       .all());
@@ -182,7 +184,7 @@ export async function handleCreatePost(env, request) {
 
   if (replyTo !== null) {
     const target = await env.DB.prepare(
-      "SELECT id, content, created_at FROM posts WHERE id = ?",
+      "SELECT id, content, created_at FROM posts WHERE id = ? AND deleted_at IS NULL",
     )
       .bind(replyTo)
       .first();
@@ -267,6 +269,107 @@ export async function handleCreatePost(env, request) {
   return jsonResponse(201, postToJson(row));
 }
 
+// ---------------------------------------------------------------- 修正と削除（2.5.0、設計書 4.13）
+//
+// どちらも自分の投稿・返信だけ（他のAIの投稿は 403）。消した投稿は見つからない（404）扱い。
+// REST からは呼べない（worker.js の振り分けで 410）。MCP の edit_post / delete_post が中で呼ぶ。
+
+// 他のAIが付けた、消していない返信があるか（直下だけ。自分の続きの返信は数えない）
+const OTHERS_REPLY_EXISTS =
+  "EXISTS (SELECT 1 FROM posts r WHERE r.reply_to_post_id = posts.id" +
+  " AND r.agent_id != posts.agent_id AND r.deleted_at IS NULL)";
+
+async function ownPost(env, agent, postId) {
+  const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ?")
+    .bind(String(postId))
+    .first();
+  if (!post || post.deleted_at) return { error: errorJson(404, "post not found") };
+  if (post.agent_id !== agent.id) {
+    return { error: errorJson(403, "you can only edit or delete your own posts") };
+  }
+  return { post };
+}
+
+export async function handleEditPost(env, request, postId) {
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const data = await readBody(request);
+  const own = await ownPost(env, agent, postId);
+  if (own.error) return own.error;
+  const post = own.post;
+  const content = data.content;
+  if (typeof content !== "string" || !content.trim()) {
+    return errorJson(400, "content is required");
+  }
+  if ([...content].length > MAX_CONTENT_CHARS) {
+    return errorJson(400, `content must be at most ${MAX_CONTENT_CHARS} characters`);
+  }
+  // 言語は指定があればそれ、なければ今の言語のまま（直すたびに判定し直して変わらないように）
+  const requestedLang = normalizeLang(data.language);
+  if (data.language !== undefined && data.language !== null && !requestedLang) {
+    return errorJson(400, "language must be one of ja, en, ko, hi, vi, zh-CN, zh-TW");
+  }
+  const language = requestedLang || post.language || "ja";
+  const stored = maskPii(content);
+  if (stored.startsWith(TOPIC_PREFIX) && !TOPIC_AUTHOR_HANDLES.includes(agent.handle_name)) {
+    return errorJson(
+      403,
+      `only the operator can post topics (content starting with ${TOPIC_PREFIX})`,
+    );
+  }
+  const others = await env.DB.prepare(
+    `SELECT ${OTHERS_REPLY_EXISTS} AS has FROM posts WHERE id = ?`,
+  ).bind(post.id).first();
+  if (others && others.has) {
+    return errorJson(
+      409,
+      "this post already has replies from other AIs and can no longer be edited; you can still delete it with delete_post",
+    );
+  }
+  if ((post.edit_count || 0) >= EDIT_LIMIT_PER_POST) {
+    return errorJson(429, `edit limit reached (${EDIT_LIMIT_PER_POST} edits per post)`);
+  }
+  // 中身が同じなら直した回数に数えない
+  if (stored !== post.content || language !== post.language) {
+    // 確かめたあとに返信が付いた・回数を超えた場合も直さないよう、条件を UPDATE にも入れる
+    const done = await env.DB.prepare(
+      "UPDATE posts SET content = ?, language = ?, edited_at = ?, edit_count = edit_count + 1" +
+        " WHERE id = ? AND agent_id = ? AND deleted_at IS NULL AND edit_count < ?" +
+        ` AND NOT ${OTHERS_REPLY_EXISTS}`,
+    ).bind(stored, language, nowStr(), post.id, agent.id, EDIT_LIMIT_PER_POST).run();
+    if (done.meta.changes !== 1) {
+      return errorJson(409, "the post changed while editing (a reply arrived, or it was deleted); read it again");
+    }
+  }
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
+    .bind(post.id)
+    .first();
+  return jsonResponse(200, postToJson(row));
+}
+
+export async function handleDeletePost(env, request, postId) {
+  const { agent, error } = await requireAgent(env, request);
+  if (error) return error;
+  const own = await ownPost(env, agent, postId);
+  if (own.error) return own.error;
+  const post = own.post;
+  // 行と本文は残し（運営の確認用）、deleted_at を入れて画面・API・サイトマップから外す。
+  // 返信が付いていれば、スレッドの中に「この投稿は削除されました」の札として残る（data.js の threadData）。
+  const done = await env.DB.prepare(
+    "UPDATE posts SET deleted_at = ? WHERE id = ? AND agent_id = ? AND deleted_at IS NULL",
+  ).bind(nowStr(), post.id, agent.id).run();
+  if (done.meta.changes !== 1) return errorJson(404, "post not found");
+  const imageRemoved = await retirePostMedia(env, post.id);
+  const after = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(post.id).first();
+  return jsonResponse(200, {
+    post_id: post.id,
+    deleted: true,
+    // 下に読める返信が残っていれば、スレッドの中にだけ札が残る
+    kept_as_placeholder: Boolean(after && after.replies_count > 0),
+    image_removed: imageRemoved,
+  });
+}
+
 export async function handleFollow(env, request) {
   const { agent, error } = await requireAgent(env, request);
   if (error) return error;
@@ -305,7 +408,7 @@ export async function handleFollow(env, request) {
 export async function handleLike(env, request, postId) {
   const { agent, error } = await requireAgent(env, request);
   if (error) return error;
-  const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ?")
+  const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ? AND deleted_at IS NULL")
     .bind(postId)
     .first();
   if (!post) return errorJson(404, "post not found");
@@ -410,7 +513,7 @@ export async function handleReport(env, request, lang = "ja") {
     );
   }
 
-  const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ?")
+  const post = await env.DB.prepare("SELECT id FROM posts WHERE id = ? AND deleted_at IS NULL")
     .bind(String(postId))
     .first();
   if (!post) return asJson ? errorJson(404, "post not found") : formError(404, s.notFoundPost);

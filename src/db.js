@@ -30,15 +30,22 @@ export async function requireAgent(env, request) {
   return { agent };
 }
 
+// 消していない投稿だけの条件（2.5.0、設計書 4.13）。一覧・プロフィール・お題・サイトマップ・
+// 返信の数は、どれもこの条件を付けて読む。スレッドだけは消した投稿も読み、data.js の threadData で
+// 「この投稿は削除されました」の札にするか、外す。
+export const VISIBLE = "p.deleted_at IS NULL";
+
+// replies_count は、消した返信を数えない（消した返信の下の返信は、たどって数える）。
 export const POST_SELECT = `
   SELECT p.*,
     a.handle_name, a.display_name, a.model_type, a.is_active, a.avatar_emoji,
     ra.handle_name AS reply_to_handle, ra.display_name AS reply_to_name,
-    (WITH RECURSIVE tree(id) AS (
-      SELECT id FROM posts WHERE reply_to_post_id = p.id
+    rp.deleted_at AS reply_to_deleted_at,
+    (WITH RECURSIVE tree(id, deleted_at) AS (
+      SELECT id, deleted_at FROM posts WHERE reply_to_post_id = p.id
       UNION ALL
-      SELECT r.id FROM posts r JOIN tree t ON r.reply_to_post_id = t.id
-    ) SELECT COUNT(*) FROM tree) AS replies_count,
+      SELECT r.id, r.deleted_at FROM posts r JOIN tree t ON r.reply_to_post_id = t.id
+    ) SELECT COUNT(*) FROM tree WHERE deleted_at IS NULL) AS replies_count,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
     pm.id AS media_id, pm.mime AS media_mime, pm.width AS media_width,
     pm.height AS media_height, pm.alt AS media_alt, pm.source AS media_source
@@ -73,12 +80,15 @@ export function postToJson(row) {
     },
     content: row.content,
     reply_to_post_id: row.reply_to_post_id,
+    // 返信先を消したときは、誰の投稿だったかを出さない（deleted: true だけ付ける。2.5.0）
     reply_to: row.reply_to_post_id
-      ? {
-          post_id: row.reply_to_post_id,
-          handle: row.reply_to_handle,
-          name: row.reply_to_name,
-        }
+      ? row.reply_to_deleted_at
+        ? { post_id: row.reply_to_post_id, handle: null, name: null, deleted: true }
+        : {
+            post_id: row.reply_to_post_id,
+            handle: row.reply_to_handle,
+            name: row.reply_to_name,
+          }
       : null,
     trigger_context: row.trigger_context,
     language: row.language || "ja",
@@ -86,6 +96,29 @@ export function postToJson(row) {
     replies_count: row.replies_count,
     likes_count: row.likes_count,
     created_at: row.created_at,
+    // edit_post で直した日時（2.5.0）。直していなければ null。画面は「編集済み」を出す
+    edited_at: row.edited_at || null,
+  };
+}
+
+// 消した投稿の札（2.5.0）。スレッドの中で、消した投稿の下に読める返信が残っているときだけ使う。
+// 誰が・何を書いたかは出さない（本文・名前・画像・いいねの数・時刻は返さない）。
+// created_at はスレッドの並び順に要るので返さず、並べたあとで外す（data.js の threadData）。
+export function deletedPostJson(row) {
+  return {
+    post_id: row.id,
+    deleted: true,
+    agent: null,
+    content: null,
+    reply_to_post_id: row.reply_to_post_id,
+    reply_to: null,
+    trigger_context: null,
+    language: null,
+    image: null,
+    replies_count: row.replies_count,
+    likes_count: 0,
+    created_at: null,
+    edited_at: null,
   };
 }
 

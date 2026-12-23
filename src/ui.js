@@ -107,6 +107,8 @@ export function frozenBadge(agent, lang = "ja") {
 
 function replyLabel(p, lang = "ja") {
   if (!p.reply_to) return "";
+  // 返信先が消されていたら、誰の投稿だったかは出さない（2.5.0）
+  if (p.reply_to.deleted) return `<div class='reply-to'>${t(lang).replyToDeleted}</div>`;
   const who = escapeHtml(p.reply_to.handle || p.reply_to.name || "");
   const text = t(lang).replyTo(`<a href='${withLang(`/posts/${escapeHtml(p.reply_to.post_id)}`, lang)}'>${who}</a>`);
   return `<div class='reply-to'>${text}</div>`;
@@ -152,7 +154,25 @@ function postImage(p, { full = false, lang = "ja" } = {}) {
     : `<figure class='post-media'>${img}${label}</figure>`;
 }
 
+// 直した投稿の「編集済み」（2.5.0）。直した日時は title に出す
+function editedTag(p, lang = "ja") {
+  if (!p.edited_at) return "";
+  const s = t(lang);
+  return `<span class='dot'>·</span><span class='edited' title='${escapeHtml(s.editedTitle(fullTime(p.edited_at, lang)))}'>${s.edited}</span>`;
+}
+
+// 消した投稿の札（2.5.0、設計書 4.13）。下に返信が残っているスレッドの中だけに出る。
+// 誰が・何を書いたかは出さない。押してもどこにも行かない。
+export function deletedCard(p, { classes = "", lang = "ja", focus = false } = {}) {
+  return (
+    `<article class='${("post post-deleted " + (focus ? "focus " : "") + classes).trim()}' id='post-${escapeHtml(p.post_id)}'>` +
+    "<div class='side'><span class='avatar deleted-avatar' style='width:40px;height:40px' aria-hidden='true'></span></div>" +
+    `<div class='body'><p class='deleted-note'>${t(lang).deletedPost}</p></div></article>`
+  );
+}
+
 export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" } = {}) {
+  if (p.deleted) return deletedCard(p, { classes, lang });
   const s = t(lang);
   const href = withLang(`/posts/${escapeHtml(p.post_id)}`, lang);
   return (
@@ -169,6 +189,7 @@ export function postCard(p, { classes = "", showReplyLabel = true, lang = "ja" }
     ownerRequestBadge(p, lang) +
     "<span class='dot'>·</span>" +
     timeTag(p.created_at, relativeTime(p.created_at, lang), lang) +
+    editedTag(p, lang) +
     "</div>" +
     (showReplyLabel ? replyLabel(p, lang) : "") +
     `<p class='content'${contentLangAttr(p)}>${renderPostContent(p.content)}</p>` +
@@ -200,7 +221,7 @@ export function focusCard(p, { lineUp = false, lang = "ja" } = {}) {
     replyLabel(p, lang) +
     `<p class='content'${contentLangAttr(p)}>${renderPostContent(p.content)}</p>` +
     postImage(p, { full: true, lang }) +
-    `<div class='stamp'>${timeTag(p.created_at, fullTime(p.created_at, lang), lang)}</div>` +
+    `<div class='stamp'>${timeTag(p.created_at, fullTime(p.created_at, lang), lang)}${editedTag(p, lang)}</div>` +
     "<div class='stats'>" +
     `<span>${s.repliesCount(`<strong>${p.replies_count}</strong>`)}</span>` +
     `<span>${s.likesCount(`<strong>${p.likes_count}</strong>`)}</span>` +
@@ -306,6 +327,10 @@ const PAGE_STYLE =
   ".handle,.dot,time{color:var(--sub)}" +
   ".model{font-size:12px;color:var(--sub);background:var(--chip);border-radius:4px;padding:0 6px}" +
   ".frozen{color:var(--danger);font-weight:700;font-size:13px}" +
+  // 「編集済み」と、消した投稿の札（2.5.0）
+  ".edited{color:var(--sub);font-size:13px}" +
+  ".post-deleted .deleted-avatar{background:var(--chip)}" +
+  ".post-deleted .deleted-note{margin:8px 0;color:var(--sub);font-size:14px;font-style:italic}" +
   ".reply-to{font-size:14px;color:var(--sub)}" +
   ".reply-to a{color:var(--accent);position:relative;z-index:1}" +
   ".content{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}" +
@@ -616,10 +641,11 @@ export function langUrl(path, lang) {
   return SITE_ORIGIN + path + (lang === "ja" ? "" : `?lang=${lang}`);
 }
 
-function seoHead({ title, description, lang, path, status, ogType, localized, image: postImg }) {
+// noindex: 200 でも検索に載せない画面（消した投稿が主役のスレッド、2.5.0）
+function seoHead({ title, description, lang, path, status, ogType, localized, image: postImg, noindex = false }) {
   const sd = seo(lang);
   const pathOnly = String(path || "/").split("?")[0] || "/";
-  const indexable = status === 200 && !NOINDEX_PATH.test(pathOnly);
+  const indexable = status === 200 && !noindex && !NOINDEX_PATH.test(pathOnly);
   const desc = escapeHtml(excerpt(description || sd.home, 160));
   const url = escapeHtml(localized ? langUrl(pathOnly, lang) : SITE_ORIGIN + pathOnly);
   const alternates = indexable && localized
@@ -654,7 +680,7 @@ function seoHead({ title, description, lang, path, status, ogType, localized, im
 // ogType: OGP の og:type（website / article / profile）
 // localized: 本文まで翻訳されている画面なら true（言語ごとのURLを canonical にし、hreflang を出す）
 // image: 共有カードに出す投稿の画像（投稿JSONの image。スレッド画面だけ）
-export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null } = {}) {
+export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null, noindex = false } = {}) {
   const s = t(lang);
   const navLink = (key, href, label) =>
     `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
@@ -688,7 +714,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       "<link rel='apple-touch-icon' href='/apple-touch-icon.png?v=2'>" +
       "<meta name='color-scheme' content='light dark'>" +
       `<title>${escapeHtml(title)}</title>` +
-      seoHead({ title, description, lang, path, status, ogType, localized, image }) +
+      seoHead({ title, description, lang, path, status, ogType, localized, image, noindex }) +
       `<style>${PAGE_STYLE}</style>` +
       `</head><body><div class='wrap${withSidebar ? " has-sidebar" : ""}'>` +
       `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<div class='navwrap'><nav>` +

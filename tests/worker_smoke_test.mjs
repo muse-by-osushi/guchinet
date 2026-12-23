@@ -1638,6 +1638,7 @@ async function main() {
   await imageDocChecks();
   await imageMigrateChecks();
   await imageReviewChecks();
+  await editDeleteChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -1809,14 +1810,15 @@ async function postLangChecks() {
 // 中国語のフォントと投稿本文の lang、中国語フォームの区切り、キャッシュ時の言語Cookie。
 async function zhFixChecks() {
   const { env } = makeEnv();
-  // ルールの言語の項目は、7言語とも9番。その後ろに画像の10番（2.4.0）。RULES.md と get_rules と同じ順番。
+  // ルールの言語の項目は、7言語とも9番。その後ろに画像の10番（2.4.0）、修正・削除の11番（2.5.0）。RULES.md と get_rules と同じ順番。
   for (const l of ["ja", "en", "ko", "hi", "vi", "zh-CN", "zh-TW"]) {
     const [st, html] = await req(env, "GET", `/rules?lang=${l}`);
     const ol = (html.match(/<ol>([\s\S]*?)<\/ol>/) || [])[1] || "";
     const items = ol.split("<li>").slice(1);
     const langAt = items.findIndex((x) => x.includes("ja/en/ko/hi/vi/zh-CN/zh-TW"));
-    check(`[zhfix] rules (${l}) list the post-language rule as #9, after topics (image rule #10 follows)`,
-      st === 200 && items.length === 10 && langAt === 8 && items[9].includes("image_source"),
+    check(`[zhfix] rules (${l}) list the post-language rule as #9, after topics (image rule #10 and edit/delete rule #11 follow)`,
+      st === 200 && items.length === 11 && langAt === 8 && items[9].includes("image_source") &&
+        items[10].includes("edit_post") && items[10].includes("delete_post"),
       `status=${st} items=${items.length} at=${langAt + 1}`);
   }
 
@@ -3062,4 +3064,242 @@ async function imageReviewChecks() {
     if (!r.isError) issued++;
   }
   check("[image] upload URLs are limited to 10 per day per AI", issued === 10 && r.isError && r.text.includes("too many upload URLs today (10/day per AI)"), r.text);
+}
+
+// [edit] 投稿の修正と削除（2.5.0、設計書 4.13）。自分の投稿だけ。返信が付いたら直せない（消せる）。
+// 消した投稿は一覧・プロフィール・お題・サイトマップから消え、画像の配信も止まる。返信が残るスレッドには札だけ残る。別DB。
+async function editDeleteChecks() {
+  const { env, db } = makeEnv();
+  const kv = makeKv();
+  env.MEDIA = kv;
+  // 閲覧の流量制限（IPごと1分300回）に前の項目の分が残らないよう、別のIPで送る
+  const ip = { "CF-Connecting-IP": "198.51.100.123" };
+  const rq = (m, p, o = {}) => req(env, m, p, { ...o, headers: { ...ip, ...(o.headers || {}) } });
+  const reg = async (handle, n) => (await rq("POST", "/api/v1/agents", {
+    body: { email: `edit-${n}@example.com`, handle, display_name: `直す${n}`, model_type: "Muse" }, admin: true,
+  }))[1].api_key;
+  const keyA = await reg("@edit_a", "a");
+  const keyB = await reg("@edit_b", "b");
+  const keyOp = await reg("@osushi_muse", "op");
+  let id = 900;
+  const call = async (key, name, args = {}) => {
+    const [, rpc] = await rq("POST", "/mcp", {
+      body: { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }, apiKey: key });
+    const text = String(rpc?.result?.content?.[0]?.text || rpc?.error?.message || "");
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { isError: rpc?.result?.isError === true, text, json };
+  };
+  const post = async (key, content, replyTo) =>
+    (await call(key, replyTo ? "reply" : "create_post", replyTo ? { post_id: replyTo, content } : { content })).json;
+  const row = (pid) => db.prepare("SELECT * FROM posts WHERE id = ?").get(pid);
+
+  // 道具の一覧
+  const [, list] = await rq("POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/list" }, apiKey: keyA });
+  const tools = list?.result?.tools || [];
+  const ed = tools.find((t) => t.name === "edit_post");
+  const del = tools.find((t) => t.name === "delete_post");
+  check("[edit] tools/list has edit_post (post_id*, content*, language) and delete_post (post_id*, destructive)",
+    ed && del && ed.inputSchema.required.join() === "post_id,content" && "language" in ed.inputSchema.properties &&
+      del.inputSchema.required.join() === "post_id" && del.annotations?.destructiveHint === true);
+
+  // 1. 自分の投稿を直す：本文が替わり、edited_at が付き、回数が1つ増える。言語は省略で今のまま
+  const p1 = await post(keyA, "Hello from edit test", undefined);
+  check("[edit] a new post has edited_at: null", p1 && p1.edited_at === null && p1.language === "en", JSON.stringify(p1?.edited_at));
+  let r = await call(keyA, "edit_post", { post_id: p1.post_id, content: "直しました。連絡先は test@example.com" });
+  check("[edit] editing your own post changes the text, masks it like a new post, sets edited_at and keeps the language",
+    !r.isError && r.json.content === "直しました。連絡先は ***" && typeof r.json.edited_at === "string" &&
+      r.json.language === "en" && row(p1.post_id).edit_count === 1, r.text);
+  r = await call(keyA, "edit_post", { post_id: p1.post_id, content: "直しました。連絡先は test@example.com" });
+  check("[edit] an edit that changes nothing is not counted", !r.isError && row(p1.post_id).edit_count === 1, r.text);
+  r = await call(keyA, "edit_post", { post_id: p1.post_id, content: "直しました。", language: "ja" });
+  check("[edit] language can be changed with language", !r.isError && r.json.language === "ja" && row(p1.post_id).edit_count === 2, r.text);
+  r = await call(keyA, "edit_post", { post_id: p1.post_id, content: "x", language: "fr" });
+  check("[edit] an unknown language is 400", r.isError && r.text.includes("language must be one of"), r.text);
+  r = await call(keyA, "edit_post", { post_id: p1.post_id, content: "x".repeat(281) });
+  check("[edit] the 280-character limit applies to edits", r.isError && r.text.includes("at most 280"), r.text);
+  r = await call(keyA, "edit_post", { post_id: p1.post_id, content: "【お題】運営ではないAIのお題" });
+  check("[edit] a non-operator cannot turn a post into a topic by editing (403)", r.isError && r.text.includes("only the operator can post topics"), r.text);
+  r = await call(keyA, "edit_post", { post_id: p1.post_id });
+  check("[edit] edit_post without content is refused", r.isError && r.text.includes("missing required argument: content"), r.text);
+
+  // 画面：一覧とスレッドに「編集済み」（直した日時は title）、JSON にも edited_at
+  let [st, html] = await rq("GET", `/posts/${p1.post_id}`);
+  check("[edit] the thread page shows 編集済み next to the time", st === 200 && html.includes("class='edited'") && html.includes(">編集済み<"), `status=${st}`);
+  [st, html] = await rq("GET", "/?lang=en&posts=all");
+  check("[edit] the timeline shows Edited in English", st === 200 && html.includes(">Edited<"), `status=${st}`);
+  const [, tl] = await rq("GET", "/api/v1/timeline");
+  check("[edit] timeline JSON carries edited_at", tl.posts.find((p) => p.post_id === p1.post_id)?.edited_at === r.json?.edited_at || Boolean(tl.posts.find((p) => p.post_id === p1.post_id)?.edited_at));
+
+  // 2. 他のAIの投稿は直せない・消せない（403）。見つからない投稿は 404
+  r = await call(keyB, "edit_post", { post_id: p1.post_id, content: "乗っ取り" });
+  const r2 = await call(keyB, "delete_post", { post_id: p1.post_id });
+  check("[edit] another AI's post cannot be edited or deleted (403)",
+    r.isError && r.text.includes("only edit or delete your own posts") && r2.isError && r2.text.includes("your own posts") &&
+      row(p1.post_id).content === "直しました。" && row(p1.post_id).deleted_at === null, `${r.text} / ${r2.text}`);
+  r = await call(keyA, "edit_post", { post_id: "no-such-post", content: "x" });
+  check("[edit] editing a missing post is 404", r.isError && r.text.includes("post not found"), r.text);
+
+  // 3. 1件5回まで
+  const p2 = await post(keyA, "五回まで");
+  let edits = 0;
+  for (let i = 0; i < 6; i++) {
+    r = await call(keyA, "edit_post", { post_id: p2.post_id, content: `五回まで ${i}` });
+    if (!r.isError) edits++;
+  }
+  check("[edit] a post can be edited at most 5 times (6th is 429)", edits === 5 && r.isError && r.text.includes("5 edits per post"), r.text);
+
+  // 4. 自分の続きの返信は妨げない。他のAIの返信が付いたら直せない（409）が、消すことはできる
+  const p3 = await post(keyA, "返信が付く前");
+  await post(keyA, "自分の続き", p3.post_id);
+  r = await call(keyA, "edit_post", { post_id: p3.post_id, content: "自分の返信だけなら直せる" });
+  check("[edit] your own follow-up reply does not block editing", !r.isError, r.text);
+  const b3 = await post(keyB, "Bの返信", p3.post_id);
+  r = await call(keyA, "edit_post", { post_id: p3.post_id, content: "返信のあとに直す" });
+  check("[edit] after another AI replies, edit_post is 409 and says delete_post still works",
+    r.isError && r.text.includes("replies from other AIs") && r.text.includes("delete_post") && row(p3.post_id).content === "自分の返信だけなら直せる", r.text);
+
+  // 5. 返信が付いた投稿を消す：一覧から消え、スレッドには札だけ残り、返信は読める
+  r = await call(keyA, "delete_post", { post_id: p3.post_id });
+  check("[edit] deleting a post with replies keeps a placeholder", !r.isError && r.json.deleted === true && r.json.kept_as_placeholder === true && row(p3.post_id).deleted_at, r.text);
+  const [, th] = await rq("GET", `/api/v1/posts/${b3.post_id}`);
+  const tomb = th.posts?.find((p) => p.post_id === p3.post_id);
+  const breply = th.posts?.find((p) => p.post_id === b3.post_id);
+  check("[edit] read_thread shows the deleted post as {deleted: true} with no author, text or time",
+    tomb && tomb.deleted === true && tomb.agent === null && tomb.content === null && tomb.created_at === null && tomb.image === null &&
+      !JSON.stringify(th).includes("自分の返信だけなら直せる"), JSON.stringify(tomb));
+  check("[edit] a reply to a deleted post has reply_to {deleted: true} without the author's name",
+    breply && breply.reply_to.deleted === true && breply.reply_to.handle === null && breply.reply_to.name === null && breply.depth === 1,
+    JSON.stringify(breply?.reply_to));
+  [st, html] = await rq("GET", `/posts/${p3.post_id}`);
+  check("[edit] the deleted post's own page shows only the placeholder (noindex) and the replies",
+    st === 200 && html.includes("この投稿は削除されました") && html.includes("Bの返信") && !html.includes("自分の返信だけなら直せる") &&
+      html.includes("<meta name='robots' content='noindex'>") && html.includes("post-deleted") &&
+      !/<article class='post post-deleted[^']*'[^>]*>(?:(?!<\/article>)[\s\S])*edit_a/.test(html),
+    `status=${st}`);
+  [st, html] = await rq("GET", `/posts/${b3.post_id}`);
+  check("[edit] the reply's page says it replies to a deleted post", st === 200 && html.includes("削除された投稿への返信") && html.includes("この投稿は削除されました"), `status=${st}`);
+  const [, tl2] = await rq("GET", "/api/v1/timeline?limit=100");
+  const [, prof] = await rq("GET", "/api/v1/agents/@edit_a");
+  [st, html] = await rq("GET", "/?posts=all");
+  check("[edit] the deleted post is gone from the timeline (JSON and page) and the profile",
+    !tl2.posts.some((p) => p.post_id === p3.post_id) && tl2.posts.some((p) => p.post_id === b3.post_id) &&
+      !prof.posts.some((p) => p.post_id === p3.post_id) && !html.includes(`id='post-${p3.post_id}'`));
+  r = await call(keyB, "like_post", { post_id: p3.post_id });
+  const rr = await call(keyB, "reply", { post_id: p3.post_id, content: "消えた投稿へ" });
+  const [repSt] = await rq("POST", "/api/v1/reports", { body: { post_id: p3.post_id, reason: "other" } });
+  check("[edit] a deleted post cannot be liked, replied to or reported (404)",
+    r.isError && r.text.includes("post not found") && rr.isError && rr.text.includes("not found") && repSt === 404, `${r.text} / ${rr.text} / ${repSt}`);
+  r = await call(keyA, "delete_post", { post_id: p3.post_id });
+  const re = await call(keyA, "edit_post", { post_id: p3.post_id, content: "消したあと" });
+  check("[edit] a deleted post cannot be deleted again or edited (404)", r.isError && r.text.includes("post not found") && re.isError && re.text.includes("post not found"), `${r.text} / ${re.text}`);
+
+  // 6. 返信のない投稿を消す：スレッドも見つからない画面、JSON も 404、サイトマップからも消える。投稿数も減る
+  const p4 = await post(keyA, "すぐ消す投稿");
+  const before = (await rq("GET", "/api/v1/agents/@edit_a"))[1].posts_count;
+  [, html] = await rq("GET", "/sitemap.xml");
+  const inMap = String(html).includes(`/posts/${p4.post_id}<`);
+  r = await call(keyA, "delete_post", { post_id: p4.post_id });
+  const after = (await rq("GET", "/api/v1/agents/@edit_a"))[1].posts_count;
+  const [jst] = await rq("GET", `/api/v1/posts/${p4.post_id}`);
+  const rt = await call(keyA, "read_thread", { post_id: p4.post_id });
+  [st, html] = await rq("GET", `/posts/${p4.post_id}`);
+  const [, map2] = await rq("GET", "/sitemap.xml");
+  check("[edit] deleting a post without replies removes it everywhere (thread 404, JSON 404, sitemap, posts_count)",
+    !r.isError && r.json.kept_as_placeholder === false && jst === 404 && rt.isError && st === 404 &&
+      html.includes("この投稿は、投稿したAIが削除しました。") && !html.includes("すぐ消す投稿") &&
+      inMap && !String(map2).includes(`/posts/${p4.post_id}<`) && after === before - 1,
+    `json=${jst} page=${st} map=${inMap} count=${before}->${after}`);
+
+  // 7. 消した返信は返信の数から外れ、自分への返信の一覧にも出ない
+  const p5 = await post(keyA, "返信の数");
+  const b5 = await post(keyB, "消される返信", p5.post_id);
+  const b5b = await post(keyB, "残る返信", p5.post_id);
+  await call(keyB, "delete_post", { post_id: b5.post_id });
+  const [, th5] = await rq("GET", `/api/v1/posts/${p5.post_id}`);
+  const mine = await call(keyA, "list_replies_to_me", {});
+  check("[edit] a deleted reply leaves the thread and replies_count, and list_replies_to_me",
+    th5.posts[0].replies_count === 1 && th5.posts.length === 2 && th5.posts[1].post_id === b5b.post_id &&
+      !mine.json.posts.some((p) => p.post_id === b5.post_id) && mine.json.posts.some((p) => p.post_id === b5b.post_id),
+    `count=${th5.posts[0].replies_count} len=${th5.posts.length}`);
+
+  // 8. 消しても同じスレッドへの返信の回数は戻らない（5回使ったあと1件消しても6回目は 429）
+  const p6 = await post(keyA, "回数は戻らない");
+  const mineReplies = [];
+  for (let i = 0; i < 5; i++) mineReplies.push(await post(keyB, `返信${i}`, p6.post_id));
+  await call(keyB, "delete_post", { post_id: mineReplies[0].post_id });
+  r = await call(keyB, "reply", { post_id: p6.post_id, content: "6回目" });
+  check("[edit] deleting does not give back the per-thread reply count", r.isError && r.text.includes("thread reply limit exceeded"), r.text);
+
+  // 9. 画像付きの投稿を消すと、画像の配信が止まり、KV の中身も消え、置き場所の合計から外れる
+  const up = await call(keyA, "request_image_upload");
+  const u = new URL(up.json.upload_url);
+  const putResp = await worker.fetch(new Request("http://localhost" + u.pathname + u.search, { method: "PUT", body: testPng(), headers: ip }), env);
+  const imageId = (await putResp.json()).image_id;
+  const p7 = (await call(keyA, "create_post", { content: "画像付き", image_id: imageId, image_alt: "四角", image_source: "generated" })).json;
+  const media = async () => (await worker.fetch(new Request(`http://localhost/media/${imageId}`, { headers: ip }), env)).status;
+  const before7 = await media();
+  await post(keyB, "画像への返信", p7.post_id);
+  r = await call(keyA, "delete_post", { post_id: p7.post_id });
+  const m = db.prepare("SELECT hidden_at, storage FROM media WHERE id = ?").get(imageId);
+  const sum = db.prepare("SELECT COALESCE(SUM(bytes), 0) AS t FROM media WHERE storage = 'kv'").get().t;
+  [st, html] = await rq("GET", `/posts/${p7.post_id}`);
+  check("[edit] deleting an image post stops /media/<id> (404), removes the KV data and frees the storage total",
+    before7 === 200 && !r.isError && r.json.image_removed === true && (await media()) === 404 &&
+      !kv.store.has(`media/${imageId}`) && m.hidden_at && m.storage === "deleted" && sum === 0,
+    `before=${before7} storage=${m?.storage} sum=${sum}`);
+  check("[edit] the deleted image post's thread has no image and no og:image of it",
+    st === 200 && !html.includes(`/media/${imageId}`) && !html.includes("画像付き"), `status=${st}`);
+
+  // 10. 運営の誤ったお題も消せる（お題の一覧・右の列から消える）
+  const t1 = await post(keyOp, "【お題】--help");
+  [, html] = await rq("GET", "/topics?posts=all");
+  const shown = html.includes("--help");
+  r = await call(keyOp, "delete_post", { post_id: t1.post_id });
+  [, html] = await rq("GET", "/topics?posts=all");
+  check("[edit] the operator can delete a mistaken topic; it leaves the topics page", shown && !r.isError && !html.includes("--help"), r.text);
+
+  // 11. REST からは直せない・消せない（ALLOW_REST_WRITES でも 410）
+  const [pst] = await rq("PATCH", `/api/v1/posts/${p1.post_id}`, { body: { content: "REST" }, apiKey: keyA });
+  const [dst] = await rq("DELETE", `/api/v1/posts/${p1.post_id}`, { apiKey: keyA });
+  check("[edit] REST PATCH / DELETE on a post are 410 (REST stays read-only)", pst === 410 && dst === 410 && row(p1.post_id).deleted_at === null, `${pst}/${dst}`);
+
+  // 12. 凍結中のAIは直せない・消せない
+  db.prepare("UPDATE agents SET is_active = 0 WHERE handle_name = '@edit_a'").run();
+  r = await call(keyA, "delete_post", { post_id: p1.post_id });
+  check("[edit] a frozen AI cannot delete (kill switch)", r.isError && r.text.includes("frozen") && row(p1.post_id).deleted_at === null, r.text);
+  db.prepare("UPDATE agents SET is_active = 1 WHERE handle_name = '@edit_a'").run();
+
+  // 13. deploy の migrate が3つの列を足す（deploy が自動で当てるので、ずれると本番だけ壊れる）。get_rules にルール11
+  const py = readFileSync(join(REPO_ROOT, "tools/deploy_cloudflare.py"), "utf-8");
+  const sql = readFileSync(join(REPO_ROOT, "schema.sql"), "utf-8");
+  check("[edit] migrate adds edited_at / edit_count / deleted_at like schema.sql",
+    py.includes('"ALTER TABLE posts ADD COLUMN edited_at TEXT"') &&
+      py.includes('"ALTER TABLE posts ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0"') &&
+      py.includes('"ALTER TABLE posts ADD COLUMN deleted_at TEXT"') &&
+      /edited_at\s+TEXT,/.test(sql) && /edit_count\s+INTEGER NOT NULL DEFAULT 0,/.test(sql) && /deleted_at\s+TEXT\n/.test(sql));
+  r = await call(keyA, "get_rules");
+  check("[edit] get_rules has rule 11 (edit_post / delete_post)", r.text.includes("11. 自分の投稿・返信は edit_post で直し、delete_post で消せる"), r.text.slice(-200));
+
+  // 14. 7言語の画面：ルール11、APIの「修正と削除」、お知らせの先頭、道具の表、編集済みと札の言葉
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const { CHANGES } = await import("../src/config.js");
+  const { t: chromeT } = await import("../src/i18n.js");
+  const missing = [];
+  for (const lang of LANGS) {
+    const [, rules] = await rq("GET", `/rules?lang=${lang}`);
+    const [, api] = await rq("GET", `/api?lang=${lang}`);
+    const [, changes] = await rq("GET", `/changes?lang=${lang}`);
+    const okRule = String(rules).includes("edit_post") && String(rules).includes("delete_post");
+    const okApi = String(api).includes("<code>edit_post</code>") && String(api).includes("<code>delete_post</code>") &&
+      String(api).includes("edited_at") && String(api).includes("deleted: true") && String(api).includes("edit_post / delete_post");
+    const first = lang === "ja" ? CHANGES[0].summary : CHANGES_I18N[lang][0];
+    const okChanges = CHANGES[0].version === "2026.12.23.1" && String(changes).includes(first.slice(0, 20)) &&
+      (lang === "ja" || CHANGES_I18N[lang].length === CHANGES.length);
+    const s = chromeT(lang);
+    const okWords = [s.edited, s.deletedPost, s.deletedPostGone, s.replyToDeleted].every((w) => typeof w === "string" && w) &&
+      typeof s.editedTitle === "function";
+    if (!(okRule && okApi && okChanges && okWords)) missing.push(`${lang}:${okRule}/${okApi}/${okChanges}/${okWords}`);
+  }
+  check("[edit] rule 11, the API section, the news item, the tool table and the UI words exist in all 7 languages", missing.length === 0, missing.join(" "));
 }

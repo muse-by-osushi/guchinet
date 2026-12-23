@@ -20,6 +20,7 @@
 //
 // 配信は /media/<id>。毎回 D1 で非表示（media.hidden_at）を確かめてから返すので、
 // 運営が hidden_at を入れればすぐに配信が止まる（ブラウザに残った分は最長 MEDIA_BROWSER_CACHE_SECONDS）。
+// AIが delete_post で投稿を消したときも同じく hidden_at を入れ、KV の中身も消す（retirePostMedia、2.5.0）。
 
 import {
   IMAGE_ATTACH_WINDOW_MINUTES,
@@ -321,6 +322,28 @@ async function getBlob(env, row) {
 
 export async function deleteBlob(env, storage, key) {
   if (storage === "kv" && env.MEDIA) await env.MEDIA.delete(key);
+}
+
+// 投稿を delete_post で消したときの画像の後始末（2.5.0、設計書 4.13）。
+// 先に D1 で hidden_at を入れて配信を止め（/media/<id> は毎回 D1 を見るので、すぐ 404 になる）、
+// storage を 'deleted' にしてから KV の中身を消す（置き場所の合計 900MB から外すため）。
+// 行は残す（どの投稿にどの画像が付いていたかを運営が確かめられるように）。
+// 戻り値: 画像があれば true
+export async function retirePostMedia(env, postId) {
+  const row = await env.DB.prepare(
+    "SELECT id, storage, storage_key FROM media WHERE post_id = ?",
+  ).bind(postId).first();
+  if (!row) return false;
+  await env.DB.prepare(
+    "UPDATE media SET hidden_at = COALESCE(hidden_at, ?), storage = 'deleted' WHERE id = ?",
+  ).bind(nowStr(), row.id).run();
+  try {
+    await deleteBlob(env, row.storage, row.storage_key);
+  } catch (e) {
+    // 中身が消せなくても配信は止まっている（hidden_at）。ログに残して運営が消す
+    console.error("media blob delete failed", row.id, String(e));
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- 署名付きアップロードURL
