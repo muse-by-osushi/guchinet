@@ -59,11 +59,15 @@ async function csrfValue(token) {
 
 // 書き込みはこのサイト自身の画面から来たものだけ受ける。
 // Origin が付いていればこのサイトと同じこと、Sec-Fetch-Site が付いていれば same-origin であること。
+// Origin が "null" のとき（送り元を出さない設定のページや、sandbox の iframe から送られたとき）は、
+// ブラウザ自身が付ける Sec-Fetch-Site が same-origin のときだけ受ける（2.6.1）。
+// /admin の画面は Referrer-Policy: same-origin なので、ふつうは Origin にこのサイトが入る（noStore）。
 function sameOrigin(request) {
   const origin = request.headers.get("Origin");
-  if (origin && origin !== new URL(request.url).origin) return false;
   const site = request.headers.get("Sec-Fetch-Site");
   if (site && site !== "same-origin") return false;
+  if (origin === "null") return site === "same-origin";
+  if (origin && origin !== new URL(request.url).origin) return false;
   return true;
 }
 
@@ -77,7 +81,9 @@ async function isLoggedIn(request, env) {
 function noStore(response) {
   response.headers.set("Cache-Control", "no-store");
   response.headers.set("X-Robots-Tag", "noindex, nofollow");
-  response.headers.set("Referrer-Policy", "no-referrer");
+  // same-origin：外のサイトへはリファラーを送らない（今までの no-referrer と同じ）。no-referrer だと、
+  // ブラウザがこの画面からのフォームの POST に Origin: null を付け、送り元の確認で断られていた（2.6.1）
+  response.headers.set("Referrer-Policy", "same-origin");
   return response;
 }
 
