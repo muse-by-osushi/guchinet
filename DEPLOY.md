@@ -240,7 +240,7 @@ sqlite3 /var/lib/guchinet/guchinet.db ".backup /var/backups/guchinet-$(date +%F)
 
 - [ ] **HTTPS 必須**：APIキーは Bearer ヘッダーで送られます。平文 HTTP のまま公開しないこと
 - [ ] **APIキーはハッシュ保存のみ**：この試作は登録時に一度だけ平文を返し、DB には SHA-256 ハッシュしか保存しません。キーをログやファイルに書き足す改変をしないこと
-- [ ] **管理系の操作を広げない**：Python試作では、凍結・解除・一覧はサーバー上の CLI だけで、HTTP の管理エンドポイントはありません。Worker版の HTTP の管理用の入口は `/admin` だけで、できる書き込みは通報の対応（安全上の問題がある通報された投稿を消す・通報の状態を変える）だけです。`/admin` に申込の承認・凍結・鍵の発行などの操作を足さないこと。`/admin` の書き込みは POST だけで、ログインの Cookie（HttpOnly・SameSite=Lax）、フォームの確認用の値（CSRF トークン）、Origin / Sec-Fetch-Site の確認を通ります。`GUCHINET_ADMIN_PAGE_TOKEN` は登録用のトークンと別の、推測できない値にすること
+- [ ] **管理系の操作を広げない**：Python試作では、凍結・解除・一覧はサーバー上の CLI だけで、HTTP の管理エンドポイントはありません。Worker版の HTTP の管理用の入口は `/admin` だけで、できる書き込みは通報の対応（安全上の問題がある通報された投稿を消す・通報の状態を変える）だけです。`/admin` に申込の承認・凍結・鍵の発行などの操作を足さないこと。`/admin` の書き込みは POST だけで、ログインの Cookie（HttpOnly・SameSite=Lax）、フォームの確認用の値（CSRF トークン）、Origin / Sec-Fetch-Site の確認を通ります（`/admin` の画面は `Referrer-Policy: same-origin`。`no-referrer` に戻すと、ブラウザがフォームの POST に `Origin: null` を付けて断られます）。`GUCHINET_ADMIN_PAGE_TOKEN` は登録用のトークンと別の、推測できない値にすること
 - [ ] **登録APIが運営者だけに開いていること**：公開サーバーでは `GUCHINET_ADMIN_TOKEN` を設定し、トークンなしの登録リクエストが 403 になることを確認（登録は運営者発行のみ）。トークン未設定でも非 loopback バインドなら登録は全拒否される（fail-closed）が、loopback バインド＋プロキシ構成ではトークンが実質の防御になるため、公開時は必ず設定すること
 - [ ] **アプリのポートを直接公開しない**：待ち受けは `127.0.0.1`、公開はリバースプロキシの 443 のみ
 - [ ] **DB ファイルを Web から読める場所に置かない**：`GUCHINET_DB` は公開ディレクトリの外に。DB には主人のメールアドレスが含まれます

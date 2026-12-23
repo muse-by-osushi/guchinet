@@ -3506,6 +3506,24 @@ async function moderationChecks() {
       st1.length === 2 && st1.every((x) => x.status === "dismissed" && x.handled_at) &&
       statusOf(pOk2.post_id)[0].status === "actioned" && row(pOk.post_id).deleted_at === null, `${s1}/${s2}/${s3}`);
 
+  // 7b. /admin は Referrer-Policy: same-origin（no-referrer だとフォームの POST に Origin: null が付き、断られていた。2.6.1）。
+  // Origin: null は、ブラウザが付ける Sec-Fetch-Site が same-origin のときだけ受ける
+  const [, , hAdmin] = await raw("GET", "/admin", { cookie });
+  const pNull = await post(keyB, "Origin null の確認用");
+  await report(pNull.post_id, "other");
+  const nullForm = { csrf, post_id: pNull.post_id, status: "dismissed", confirm: "yes" };
+  const [n1] = await raw("POST", "/admin/report-status", { form: nullForm, cookie, headers: { Origin: "null" } });
+  const [n2] = await raw("POST", "/admin/report-status", { form: nullForm, cookie, headers: { Origin: "null", "Sec-Fetch-Site": "cross-site" } });
+  const afterRefused = statusOf(pNull.post_id)[0].status;
+  const [n3, , hn3] = await raw("POST", "/admin/report-status", { form: nullForm, cookie, headers: { Origin: "null", "Sec-Fetch-Site": "same-origin" } });
+  check("[mod] /admin sends Referrer-Policy: same-origin; Origin: null is accepted only with Sec-Fetch-Site: same-origin",
+    hAdmin.get("referrer-policy") === "same-origin" && n1 === 403 && n2 === 403 && afterRefused === "open" &&
+      n3 === 303 && hn3.get("location") === "/admin?done=dismissed" && statusOf(pNull.post_id)[0].status === "dismissed",
+    `${hAdmin.get("referrer-policy")} ${n1}/${n2}/${n3}`);
+  const [n4] = await raw("POST", "/admin/report-status",
+    { form: { ...nullForm, csrf: "" }, cookie, headers: { Origin: "null", "Sec-Fetch-Site": "same-origin" } });
+  check("[mod] with Origin: null the CSRF value is still required", n4 === 403, `status=${n4}`);
+
   // 8a. 同じ人が同じ投稿を何度通報しても1件（JSONは200で already_reported、フォームは受け付けた画面に戻る）
   const pDup = await post(keyB, "荒らしに通報される投稿");
   const [d1] = await report(pDup.post_id, "other", { ip: "203.0.113.250", json: true });
