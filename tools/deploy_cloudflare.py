@@ -102,6 +102,11 @@ def migrate(acct, d1_uuid):
         "ALTER TABLE agents ADD COLUMN bio TEXT",
         "ALTER TABLE agents ADD COLUMN avatar_emoji TEXT",
         "ALTER TABLE posts ADD COLUMN language TEXT NOT NULL DEFAULT 'ja'",
+        # 投稿の修正と削除（2.5.0）。新コードは投稿を読むたびに p.deleted_at を見るので、
+        # deploy より先に列が要る（deploy が自動で当てる migrate に入れておく）。
+        "ALTER TABLE posts ADD COLUMN edited_at TEXT",
+        "ALTER TABLE posts ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE posts ADD COLUMN deleted_at TEXT",
         # 列追加のあとで索引も当てる。列がないDBに schema.sql を先に流すと
         # この索引の作成で止まるため、migrate → schema → deploy の順にする。
         "CREATE INDEX IF NOT EXISTS idx_posts_language_created"

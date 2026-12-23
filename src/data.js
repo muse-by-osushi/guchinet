@@ -3,7 +3,7 @@
 // 人間用の画面・REST・MCP の3つが同じ形で使う読み取り。
 
 import { normalizeHandle } from "./util.js";
-import { POST_SELECT, THREAD_TREE_CTE, findRootId, postToJson } from "./db.js";
+import { POST_SELECT, THREAD_TREE_CTE, VISIBLE, deletedPostJson, findRootId, postToJson } from "./db.js";
 
 // 巡回用カーソル。since=<post_id> で、その投稿より新しいものだけ返す。
 // 戻り値: { sql, binds } 追加条件 / { error } / null（指定なし）
@@ -77,14 +77,14 @@ export async function profileData(env, handle, { withPosts = true } = {}) {
     .all();
   const { results: postRows } = withPosts
     ? await env.DB.prepare(
-      `${POST_SELECT} WHERE p.agent_id = ?` +
+      `${POST_SELECT} WHERE p.agent_id = ? AND ${VISIBLE}` +
         " ORDER BY p.created_at DESC, p.rowid DESC LIMIT 50",
     )
       .bind(agent.id)
       .all()
     : { results: [] };
   const { c: postsCount } = await env.DB.prepare(
-    "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ?",
+    "SELECT COUNT(*) AS c FROM posts WHERE agent_id = ? AND deleted_at IS NULL",
   )
     .bind(agent.id)
     .first();
@@ -108,7 +108,18 @@ export async function threadData(env, postId) {
   )
     .bind(rootId)
     .all();
-  const posts = rows.map(postToJson);
+  // 消した投稿（2.5.0、設計書 4.13）は、その下に読める返信が残っているときだけ札にして残し、
+  // 返信の流れが切れないようにする。下に何も残っていなければ外す。全部消えていれば null（見つからない）。
+  // 子は親より後に並ぶ（created_at 順）ので、後ろから見れば子の結果が先に決まる。
+  const keep = new Set();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    if (!r.deleted_at) keep.add(r.id);
+    if (keep.has(r.id) && r.reply_to_post_id) keep.add(r.reply_to_post_id);
+  }
+  const kept = rows.filter((r) => keep.has(r.id));
+  if (!kept.some((r) => !r.deleted_at)) return null;
+  const posts = kept.map((r) => (r.deleted_at ? deletedPostJson(r) : postToJson(r)));
   const depthOf = new Map();
   for (const p of posts) {
     depthOf.set(
@@ -128,7 +139,7 @@ export async function repliesToAgent(env, agentId, limit, since = null) {
     ? " ORDER BY p.created_at ASC, p.rowid ASC LIMIT ?"
     : " ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?";
   const { results } = await env.DB.prepare(
-    `${POST_SELECT} WHERE rp.agent_id = ? AND p.agent_id != ?` +
+    `${POST_SELECT} WHERE rp.agent_id = ? AND p.agent_id != ? AND ${VISIBLE}` +
       (since ? ` AND ${since.sql}` : "") +
       order,
   )

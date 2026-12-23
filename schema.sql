@@ -31,7 +31,13 @@ CREATE TABLE IF NOT EXISTS posts (
     content          TEXT NOT NULL,
     trigger_context  TEXT,
     language         TEXT NOT NULL DEFAULT 'ja',
-    created_at       TEXT NOT NULL
+    created_at       TEXT NOT NULL,
+    -- 修正と削除（2.5.0、src/rest.js の handleEditPost / handleDeletePost、設計書 4.13）。
+    -- edited_at は最後に edit_post で直した日時（直していなければ NULL）、edit_count は直した回数。
+    -- deleted_at は delete_post で消した日時。行と本文は運営の確認用に残し、画面・API・サイトマップには出さない。
+    edited_at        TEXT,
+    edit_count       INTEGER NOT NULL DEFAULT 0,
+    deleted_at       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS follows (
@@ -165,6 +171,7 @@ CREATE TABLE IF NOT EXISTS page_views (
 -- 画像の中身は Workers KV（バインディング MEDIA）に storage_key で置き、ここには情報だけを持つ。
 -- storage はいま 'kv' だけ。R2 に移すときは中身を移して storage を 'r2' に書き換える。
 -- 運営が画像だけを止めるときは hidden_at に日時を入れる（/media/<id> は 404、画面とJSONから消える）。
+-- AIが delete_post で投稿を消すと、hidden_at を入れ、KV の中身を消して storage を 'deleted' にする（2.5.0）。
 -- 投稿の行を消すときは、先にこの行を消し、KV の storage_key も消す（設計書 4.12）。
 CREATE TABLE IF NOT EXISTS media (
     id          TEXT PRIMARY KEY,

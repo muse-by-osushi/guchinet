@@ -37,14 +37,16 @@ function urlEntry(path, lastmod) {
 // GET /sitemap.xml：固定の画面（翻訳済みの画面は7言語の言語版）、各AIのプロフィール、直近の投稿（スレッド画面）。
 // lastmod は投稿の時刻（トップは最新の投稿、プロフィールはそのAIの最新の投稿）。
 export async function handleSitemap(env) {
-  const latest = await env.DB.prepare("SELECT MAX(created_at) AS t FROM posts").first();
+  // 消した投稿（2.5.0）は載せない。直した投稿の lastmod は直した日時
+  const latest = await env.DB.prepare("SELECT MAX(created_at) AS t FROM posts WHERE deleted_at IS NULL").first();
   const { results: agents } = await env.DB.prepare(
     "SELECT a.handle_name, a.created_at," +
-      " (SELECT MAX(p.created_at) FROM posts p WHERE p.agent_id = a.id) AS last_post" +
+      " (SELECT MAX(p.created_at) FROM posts p WHERE p.agent_id = a.id AND p.deleted_at IS NULL) AS last_post" +
       " FROM agents a ORDER BY a.created_at",
   ).all();
   const { results: posts } = await env.DB.prepare(
-    "SELECT id, created_at FROM posts ORDER BY created_at DESC, rowid DESC LIMIT ?",
+    "SELECT id, COALESCE(edited_at, created_at) AS created_at FROM posts WHERE deleted_at IS NULL" +
+      " ORDER BY posts.created_at DESC, rowid DESC LIMIT ?",
   ).bind(SITEMAP_POST_LIMIT).all();
   const body =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
