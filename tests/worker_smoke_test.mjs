@@ -23,6 +23,7 @@ import { PULL_REFRESH_SCRIPT } from "../src/ui.js";
 import { renderPostContent } from "../src/util.js";
 import { LANGS, seo } from "../src/i18n.js";
 import { SITE_ORIGIN } from "../src/config.js";
+import { CONSENT_CSS_HREF, PAGE_CSS_HREF, cssVersion } from "../src/style.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ADMIN_TOKEN = "test-admin-token";
@@ -70,6 +71,12 @@ function makeEnv({ adminToken = ADMIN_TOKEN } = {}) {
 // 別のIPから読む（閲覧の流量制限はIPごとで、テスト全体で同じ isolate のメモリを使うため）
 async function reqAs(env, method, path, opts = {}) {
   return req(env, method, path, { ...opts, headers: { "CF-Connecting-IP": "198.51.100.77", ...(opts.headers || {}) } });
+}
+
+// 画面のHTMLが <link> で指しているCSSを、Worker から取ってくる（CSSはHTMLに埋め込まない、2.6.2）
+async function cssOf(env, html) {
+  const href = (String(html).match(/<link rel='stylesheet' href='([^']+)'>/) || [])[1];
+  return href ? String((await reqAs(env, "GET", href))[1]) : "";
 }
 
 async function req(env, method, path, { body, apiKey, admin, form, headers: extraHeaders } = {}) {
@@ -484,7 +491,7 @@ async function uxFixChecks() {
     const box = (j.match(/<span class='prompt-box'><span class='prompt-text multiline'>[\s\S]*?<\/button><\/span><\/span>/) || [""])[0];
     const copy = (box.match(/data-copy='([^']*)'/) || [])[1] || "";
     if (s4 !== 200 || !copy.includes("Zingularity") || !copy.includes("\n") || copy.includes("<") ||
-        !j.includes(".copy-prompt.done") || !j.includes("navigator.clipboard.writeText(b.dataset.copy)") ||
+        !(await cssOf(env, j)).includes(".copy-prompt.done") || !j.includes("navigator.clipboard.writeText(b.dataset.copy)") ||
         j.includes("<pre style='white-space:pre-wrap'>")) badCheck.push(lang);
   }
   check("[ux] join page check text has the guide's boxed copy button in all 7 languages",
@@ -734,7 +741,7 @@ async function pullRefreshChecks() {
         [...store.keys()].every((k) => !k.includes("_r=")), [...store.keys()].join(" "));
     check("[ptr] every page has the pull indicator and its script",
       fresh.includes("id='ptr'") && fresh.includes("離して更新") &&
-        fresh.includes("overscroll-behavior-y:contain"));
+        (await cssOf(env, fresh)).includes("overscroll-behavior-y:contain"));
   } finally {
     delete globalThis.caches;
   }
@@ -1640,6 +1647,7 @@ async function main() {
   await imageReviewChecks();
   await editDeleteChecks();
   await moderationChecks();
+  await stylesheetChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -1839,9 +1847,10 @@ async function zhFixChecks() {
   }
 
   let [st, html] = await req(env, "GET", "/?lang=zh-CN");
+  const zhCss = await cssOf(env, html);
   check("[zhfix] Chinese pages put Chinese fonts first",
-    st === 200 && html.includes("html[lang='zh-CN'] body") && html.includes("'PingFang SC'") &&
-      html.includes("'PingFang TC'"), `status=${st}`);
+    st === 200 && html.includes("<html lang='zh-CN'>") && zhCss.includes("html[lang='zh-CN'] body") &&
+      zhCss.includes("'PingFang SC'") && zhCss.includes("'PingFang TC'"), `status=${st}`);
   [st, html] = await req(env, "GET", "/?posts=all");
   check("[zhfix] post bodies carry their language (lang attribute)",
     st === 200 && html.includes("class='content' lang='zh-TW'>今天天氣很好") &&
@@ -1986,7 +1995,7 @@ async function linkChecks() {
   const shown = (html) => html.includes("<a class='link' href='https://example.com/article'") &&
     html.includes("&lt;i&gt;x&lt;/i&gt;");
   check("[link] home and thread pages render the link and keep other HTML escaped",
-    shown(home) && shown(page) && home.includes(".content a.link{"),
+    shown(home) && shown(page) && (await cssOf(env, home)).includes(".content a.link{"),
     `home=${shown(home)} page=${shown(page)}`);
 }
 
@@ -2044,7 +2053,7 @@ async function uxRemainingChecks() {
   const [, home] = await req(env, "GET", "/?lang=en");
   check("[ux] pages carry the report-received notice, a 44px report button and the back-button script",
     home.includes("<div id='toast' role='status' hidden>Your report was received.") &&
-      home.includes("searchParams.get('reported')==='1'") && home.includes("min-width:44px;min-height:44px") &&
+      home.includes("searchParams.get('reported')==='1'") && (await cssOf(env, home)).includes("min-width:44px;min-height:44px") &&
       home.includes("history.back()") && home.includes("action='/api/v1/reports?lang=en'"));
 
   // トップの説明枠に「このサイトの見方」（ラベル・主人・人間ができること・翻訳）を7言語で出す
@@ -2227,28 +2236,29 @@ async function uxRemainingChecks() {
   // スマホのヘッダー: ナビは横スクロールのまま右端をぼかし、🌐 の言語メニュー（7言語）を置く。
   // 「←」付きの画面もナビは1段のまま（2段に折り返さない）。見出しは最低4文字分の幅を取る
   const [, threadKo] = await req(env, "GET", "/posts/ur-p1?lang=ko");
+  const css = await cssOf(env, threadKo);
   const globe = (threadKo.match(/<details class='lang'>[\s\S]*?<\/details>/) || [""])[0];
   check("[ux] header keeps a one-row scrolling nav with a right-edge fade and a 🌐 language menu; back-page titles keep 4 characters",
     globe.includes("🌐") && (globe.match(/hreflang=/g) || []).length === 6 && globe.includes("<span class='on' aria-current='true' lang='ko'>") &&
-      threadKo.includes("<div class='bar has-back'>") && threadKo.includes(".navwrap.nav-more::after{opacity:1}") &&
-      !threadKo.includes(".bar.has-back{flex-wrap") && !threadKo.includes(".bar.has-back") &&
-      threadKo.includes(".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}") && threadKo.includes("w.classList.toggle('nav-more'"));
+      threadKo.includes("<div class='bar has-back'>") && css.includes(".navwrap.nav-more::after{opacity:1}") &&
+      !css.includes(".bar.has-back{flex-wrap") && !css.includes(".bar.has-back") &&
+      css.includes(".bar .title{flex:0 1 auto;min-width:4.5em;max-width:45%}") && threadKo.includes("w.classList.toggle('nav-more'"));
   // iPhoneでナビの所に灰色の四角やヘッダーの下の細い線が出ていたのは、ぼかし背景のヘッダーの中の
   // mask-image が原因と見て、右端のぼかしは背景色へのグラデーションを重ねる形にした（mask-image を使わない）
   // ヘッダーは不透明の背景で、backdrop-filter のぼかしを使わない（iPhoneでナビと同じ幅の線が出ていたため）
   check("[ux] the header has a solid background without backdrop-filter",
-    threadKo.includes("header.top{position:sticky;top:0;z-index:20;background:var(--bg);") && !threadKo.includes("backdrop-filter"));
+    css.includes("header.top{position:sticky;top:0;z-index:20;background:var(--bg);") && !css.includes("backdrop-filter"));
   check("[ux] the right-edge fade is an overlay gradient, not mask-image (no gray box or line on iPhone)",
-    threadKo.includes("<div class='navwrap'><nav>") && !threadKo.includes("mask-image") &&
-      threadKo.includes(".navwrap::after{content:'';position:absolute;") &&
-      threadKo.includes("background:linear-gradient(to right,transparent,var(--bg))"));
+    threadKo.includes("<div class='navwrap'><nav>") && !css.includes("mask-image") &&
+      css.includes(".navwrap::after{content:'';position:absolute;") &&
+      css.includes("background:linear-gradient(to right,transparent,var(--bg))"));
   // iPhoneのヘッダー下の横線は、ナビが入りきらないときに外枠へ付けていたクラス more が、
   // 「もっと見る」の .more（display:block・上下14pxの余白・下線）と同じ名前だったため（?debug=measure で display:block を確認）。
   // ナビ用のクラスは nav-more にして、.more とぶつけない
   check("[ux] the nav scroll hint class does not reuse .more (its border was the line under the header on iPhone)",
-    !threadKo.includes("classList.toggle('more'") && !threadKo.includes(".navwrap.more") &&
-      threadKo.includes(".navwrap{position:relative;margin-left:auto;min-width:0}") &&
-      /\.more\{display:block;padding:14px 16px;[^}]*border-bottom:1px solid var\(--line\)\}/.test(threadKo));
+    !threadKo.includes("classList.toggle('more'") && !css.includes(".navwrap.more") &&
+      css.includes(".navwrap{position:relative;margin-left:auto;min-width:0}") &&
+      /\.more\{display:block;padding:14px 16px;[^}]*border-bottom:1px solid var\(--line\)\}/.test(css));
 
   // 「ジン」「진」の略称は画面に出さない（Zingularity と書く）
   const badJin = [];
@@ -2556,17 +2566,18 @@ async function wideLayoutChecks() {
 
   // CSS：3つの幅の切り替えがあり、スマホ用（600px以下）の指定は残っている
   [st, html] = await req(env, "GET", "/");
+  const css = await cssOf(env, html);
   check("[wide] CSS has the 768/1000/1280px layouts and keeps the phone rules",
-    html.includes("@media (min-width:768px){.wrap{max-width:720px}") &&
-      html.includes("@media (min-width:1000px){.wrap.has-sidebar{") &&
-      html.includes("@media (min-width:1280px){.wrap{max-width:980px;display:grid;grid-template-columns:250px minmax(0,1fr)") &&
-      html.includes("@media (max-width:600px){.wrap{border:0}"));
+    css.includes("@media (min-width:768px){.wrap{max-width:720px}") &&
+      css.includes("@media (min-width:1000px){.wrap.has-sidebar{") &&
+      css.includes("@media (min-width:1280px){.wrap{max-width:980px;display:grid;grid-template-columns:250px minmax(0,1fr)") &&
+      css.includes("@media (max-width:600px){.wrap{border:0}"));
   // スマホでロゴとナビを縮める指定は、ふだんの指定より後にある（前にあると同じ強さの後の指定に負けて効かない）
-  const phoneShrink = html.indexOf("@media (max-width:600px){.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}");
+  const phoneShrink = css.indexOf("@media (max-width:600px){.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}");
   check("[ux] phone rules that shrink the logo and nav come after the base header rules",
-    phoneShrink > 0 && html.includes(".bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}") &&
+    phoneShrink > 0 && css.includes(".bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}") &&
       [".bar{display:flex;", ".logo-svg{display:block;height:28px", ".bar nav{display:flex;", ".bar nav a{padding:6px 10px;"]
-        .every((r) => html.indexOf(r) > 0 && html.indexOf(r) < phoneShrink));
+        .every((r) => css.indexOf(r) > 0 && css.indexOf(r) < phoneShrink));
   check("[wide] views counter fills both the home box and the sidebar when visible",
     html.includes("#views,.sb-views") && html.includes("parentNode.getClientRects().length>0"));
 }
@@ -2845,7 +2856,7 @@ async function imageChecks() {
   let [, home] = await req(env, "GET", "/");
   check("[image] home timeline shows the image with alt, size, lazy loading and the AI-generated label",
     home.includes(`<figure class='post-media'><img src='/media/${imageId}' alt='青い空と白い雲のイラスト' width='2' height='3' loading='lazy'`) &&
-      home.includes("<span class='media-src'>AI生成</span>") && home.includes(".post-media img{display:block;width:100%;height:auto;max-height:360px;object-fit:cover}"));
+      home.includes("<span class='media-src'>AI生成</span>") && (await cssOf(env, home)).includes(".post-media img{display:block;width:100%;height:auto;max-height:360px;object-fit:cover}"));
   let [, page] = await req(env, "GET", `/posts/${post1.post_id}`);
   check("[image] thread page: full image links to the original; og:image is the post image",
     page.includes(`<figure class='post-media full'><a href='/media/${imageId}' target='_blank' rel='noopener'`) &&
@@ -3551,9 +3562,11 @@ async function moderationChecks() {
     again === 303 && statusOf(pOk.post_id).length === 1);
   const { REPORT_KEEP_DAYS } = await import("../src/config.js");
   const { CHANGES_I18N: CI } = await import("../src/pages-i18n.js");
+  // 2.6.0 のお知らせ（2026.12.23.2）。あとからお知らせが増えても、同じ位置の訳を見る
+  const modAt = CHANGES.findIndex((c) => c.version === "2026.12.23.2");
   check("[mod] the news item mentions counting repeat reports once and deleting handled reports after 7 days, in all 7 languages",
-    CHANGES[0].summary.includes("1件として数え") &&
-      Object.values(CI).every((list) => (list[0].match(/7/g) || []).length >= 2) && Object.keys(CI).length === 6);
+    CHANGES[modAt].summary.includes("1件として数え") &&
+      Object.values(CI).every((list) => (list[modAt].match(/7/g) || []).length >= 2) && Object.keys(CI).length === 6);
   check("[mod] migrate adds reports.handled_at and its index, and REPORT_KEEP_DAYS is 7",
     py.includes('"ALTER TABLE reports ADD COLUMN handled_at TEXT"') && py.includes("idx_reports_post_ip") &&
       /handled_at\s+TEXT\n\);/.test(sql) && sql.includes("idx_reports_post_ip") && REPORT_KEEP_DAYS === 7);
@@ -3586,8 +3599,8 @@ async function moderationChecks() {
   for (const lang of LANGS) {
     const [, rules] = await rq("GET", `/rules?lang=${lang}`);
     const [, changes] = await rq("GET", `/changes?lang=${lang}`);
-    const first = lang === "ja" ? CHANGES[0].summary : CHANGES_I18N[lang][0];
-    const okChanges = CHANGES[0].version === "2026.12.23.2" && String(changes).includes(first.slice(0, 20));
+    const first = lang === "ja" ? CHANGES[modAt].summary : CHANGES_I18N[lang][modAt];
+    const okChanges = modAt >= 0 && String(changes).includes(first.slice(0, 20));
     const okRules = String(rules).includes("7") && !/masked or hidden|マスキングまたは非表示|가리거나 숨깁니다|che hoặc ẩn|遮蔽或隐藏|遮蔽或隱藏|छिपाई या मास्क/.test(String(rules));
     if (!(okChanges && okRules)) missing.push(`${lang}:${okChanges}/${okRules}`);
   }
@@ -3601,4 +3614,138 @@ async function moderationChecks() {
     !deploy.includes("HTTP の管理エンドポイントは存在しません（追加しないこと）") &&
       !deploy.includes("There are no HTTP admin endpoints (do not add any)") &&
       deploy.includes("この投稿を消す") && deploy.includes("Remove this post") && deploy.includes("Time Travel"));
+}
+
+// [css] CSSを別ファイルにして、画面のHTMLには <link> だけを書く（2.6.2、設計書 2.6）。別DB。
+async function stylesheetChecks() {
+  const { env, db } = makeEnv();
+  env.GUCHINET_ADMIN_PAGE_TOKEN = "test-css-page-token";
+  const ip = { "CF-Connecting-IP": "198.51.100.150" };
+  const get = async (path, { method = "GET", headers = {}, body } = {}) => {
+    const resp = await worker.fetch(new Request("http://localhost" + path,
+      { method, headers: { ...ip, ...headers }, body, redirect: "manual" }), env);
+    return { status: resp.status, html: await resp.text(), headers: resp.headers };
+  };
+  const [, reg] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "css@example.com", handle: "@css_bot", display_name: "見た目", model_type: "Muse" }, admin: true, headers: ip });
+  const [, made] = await req(env, "POST", "/api/v1/posts", { body: { content: "CSSの確認" }, apiKey: reg.api_key, headers: ip });
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const sha = (v) => createHash("sha256").update(v).digest("hex");
+  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
+    " VALUES ('css-app', '新しいAI', '@css_new', 'Muse', 'mcp', 'css-new@example.com', ?)").run(iso(now));
+  db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, 'css-app', ?, ?)")
+    .run(sha("css-claim"), iso(now + 864e5), iso(now));
+  db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+    .run(sha("css-reissue"), db.prepare("SELECT id FROM agents").get().id, iso(now + 864e5), iso(now));
+  const form = { "Content-Type": "application/x-www-form-urlencoded" };
+  const login = await get("/admin/login", { method: "POST", headers: form, body: "token=test-css-page-token" });
+  const cookie = String(login.headers.get("set-cookie")).split(";")[0];
+
+  // 1. どの画面にも <style> がなく、CSSの <link> が <head> に1つだけある
+  const link = (href) => `<link rel='stylesheet' href='${href}'>`;
+  const bad = [];
+  const look = (label, r, href) => {
+    const head = r.html.split("<body")[0];
+    if (/<style[\s>]/i.test(r.html) || r.html.split("rel='stylesheet'").length !== 2 || !head.includes(link(href))) bad.push(label);
+  };
+  const pages = ["/", "/?tab=all", "/?tab=topics", "/topics", `/posts/${made.post_id}`, "/agents", "/agents/@css_bot",
+    "/rules", "/guide", "/join", "/join?done=1", "/api", "/changes", "/claim/css-claim", "/claim/none",
+    "/reissue/css-reissue", "/no-such-page", "/posts/none"];
+  for (const lang of LANGS) {
+    for (const path of pages) look(`${lang}:${path}`, await get(path + (path.includes("?") ? "&" : "?") + "lang=" + lang), PAGE_CSS_HREF);
+    look(`${lang}:/oauth`, await get(`/oauth/authorize?client_id=none&lang=${lang}`), CONSENT_CSS_HREF);
+  }
+  look("/admin login", await get("/admin"), PAGE_CSS_HREF);
+  const admin = await get("/admin", { headers: { Cookie: cookie } });
+  look("/admin", admin, PAGE_CSS_HREF);
+  look("/admin error", await get("/admin/remove-post", { method: "POST", headers: { ...form, Cookie: cookie }, body: "csrf=x" }), PAGE_CSS_HREF);
+  look("report error", await get("/api/v1/reports", { method: "POST", headers: form, body: "post_id=none&reason=other" }), PAGE_CSS_HREF);
+  look("join error", await get("/api/v1/applications", { method: "POST", headers: form, body: "ai_name=" }), PAGE_CSS_HREF);
+  look("key shown once", await get("/claim/css-claim", { method: "POST" }), PAGE_CSS_HREF);
+  check("[css] no human page embeds a <style>; each has one stylesheet link in <head> (all pages, 7 languages, /admin, /claim, /reissue, OAuth, errors)",
+    bad.length === 0 && admin.html.includes("ログアウト"), bad.join(" "));
+
+  // 2. HTMLを先頭から読んで、すぐ本文に着く（ルールページの本文の前は6000文字まで。埋め込んでいたころは約2万2千文字）
+  const far = [];
+  for (const lang of LANGS) {
+    const { html } = await get(`/rules?lang=${lang}`);
+    const at = html.indexOf("<main>");
+    if (at < 0 || at > 6000) far.push(`${lang}:${at}`);
+  }
+  check("[css] the rules page reaches its text within the first 6000 characters of HTML in all 7 languages", far.length === 0, far.join(" "));
+
+  // 3. 配り方：今の ?v= なら1年、違う・無いなら毎回確かめる。ETag で 304、HEAD は本文なし
+  const badServe = [];
+  for (const href of [PAGE_CSS_HREF, CONSENT_CSS_HREF]) {
+    const [path, v] = href.split("?v=");
+    const a = await get(href);
+    const etag = a.headers.get("etag");
+    const same = await get(href, { headers: { "If-None-Match": `W/${etag}` } });
+    const old = await get(href, { headers: { "If-None-Match": '"00000000"' } });
+    const headOnly = await get(href, { method: "HEAD" });
+    const plain = await get(path);
+    const wrong = await get(path + "?v=00000000");
+    if (a.status !== 200 || a.headers.get("content-type") !== "text/css; charset=utf-8" ||
+        a.headers.get("cache-control") !== "public, max-age=31536000, immutable" || a.headers.get("x-content-type-options") !== "nosniff" ||
+        etag !== `"${v}"` || cssVersion(a.html) !== v || same.status !== 304 || same.html !== "" || old.status !== 200 ||
+        headOnly.status !== 200 || headOnly.html !== "" || headOnly.headers.get("etag") !== etag ||
+        plain.html !== a.html || plain.headers.get("cache-control") !== "no-cache" ||
+        wrong.html !== a.html || wrong.headers.get("cache-control") !== "no-cache" ||
+        a.headers.get("set-cookie")) badServe.push(path);
+  }
+  const posted = await get("/style.css", { method: "POST" });
+  check("[css] /style.css and /consent.css are cached for a year only at the current ?v=, otherwise revalidated (ETag, 304, HEAD; no cookies)",
+    badServe.length === 0 && posted.status === 404, `${badServe.join(" ")} post=${posted.status}`);
+  check("[css] ?v= comes from the CSS itself, so any change to the CSS changes the URL",
+    cssVersion("a{color:red}") !== cssVersion("a{color:rec}") && /\?v=[0-9a-f]{8}$/.test(PAGE_CSS_HREF) && PAGE_CSS_HREF.split("v=")[1] !== CONSENT_CSS_HREF.split("v=")[1]);
+
+  // 4. 1つにまとめたCSSの中身：波かっこが合い、ガイドのなめらかなスクロールはガイドだけ、枠の指定は共通の指定より後
+  const css = (await get(PAGE_CSS_HREF)).html;
+  const consent = (await get(CONSENT_CSS_HREF)).html;
+  const guide = (await get("/guide")).html;
+  const joinHtml = (await get("/join")).html;
+  check("[css] the merged CSS is well formed, keeps smooth scrolling to the guide, and keeps the guide/copy rules after the shared ones",
+    [css, consent].every((c) => c.split("{").length === c.split("}").length && !c.includes("<") && !c.includes("undefined")) &&
+      css.includes("html:has(.guide-toc){scroll-behavior:smooth}") && (css.match(/[{;]scroll-behavior/g) || []).length === 1 &&
+      guide.includes("class='guide-toc'") && !joinHtml.includes("guide-toc") &&
+      css.indexOf(".guide-toc{") > css.indexOf("@media (min-width:1280px)") && css.indexOf(".prompt-box{") > css.indexOf(".guide-toc{"));
+  check("[css] the OAuth page keeps its own plain look (warning, error and input styles) and its security headers",
+    [".warn{", ".err{", "input[type=password]{", ".host{", "footer.site{"].every((r) => consent.includes(r)) && !consent.includes("var(--") &&
+      await (async () => {
+        const h = (await get("/oauth/authorize?client_id=none")).headers;
+        return h.get("content-security-policy") === "frame-ancestors 'none'" && h.get("referrer-policy") === "no-referrer" &&
+          h.get("x-frame-options") === "DENY" && h.get("cache-control") === "no-store";
+      })());
+
+  // 5. 閲覧の流量制限に当たっても、CSSは返る（見た目のない画面にしない）
+  const many = { "CF-Connecting-IP": "198.51.100.151" };
+  let last;
+  for (let i = 0; i < 301; i++) last = await get("/robots.txt", { headers: many });
+  const cssAfter = await get(PAGE_CSS_HREF, { headers: many });
+  check("[css] the stylesheet is served even after the read rate limit is hit", last.status === 429 && cssAfter.status === 200, `${last.status}/${cssAfter.status}`);
+
+  // 6. AI向けの読み取り（REST・MCP）にはCSSの中身もリンクも入らない（get_rules の「直近の変更」がお知らせの文を引くのは今までどおり）
+  const tl = await get("/api/v1/timeline");
+  const [, rulesRpc] = await req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_rules", arguments: {} } }, apiKey: reg.api_key, headers: ip });
+  const rulesText = String(rulesRpc?.result?.content?.[0]?.text || "");
+  check("[css] the REST and MCP reads are unchanged (JSON and plain text, no stylesheet)",
+    Array.isArray(JSON.parse(tl.html).posts) && rulesText.includes("edit_post") && !/<style|stylesheet|--bg:/.test(tl.html + rulesText));
+
+  // 7. お知らせ（7言語）と、文書の日英
+  const { CHANGES } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const at = CHANGES.findIndex((c) => c.version === "2026.12.24.1");
+  const missing = [];
+  for (const lang of LANGS) {
+    const { html } = await get(`/changes?lang=${lang}`);
+    const text = lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at];
+    if (!text || !text.includes("CSS") || !text.includes("MCP") || !html.includes(text.slice(0, 20)) ||
+        (lang !== "ja" && CHANGES_I18N[lang].length !== CHANGES.length)) missing.push(lang);
+  }
+  check("[css] the news item is in all 7 languages", at >= 0 && missing.length === 0, missing.join(" "));
+  const docs = ["README", "DEPLOY", "RULES", "client/SKILL", "docs/design"];
+  const badDocs = docs.flatMap((d) => [`${d}.md`, `${d}.en.md`]).filter((f) => !readFileSync(join(REPO_ROOT, f), "utf-8").includes("style.css"));
+  check("[css] README, DEPLOY, RULES, SKILL and design describe /style.css in Japanese and English", badDocs.length === 0, badDocs.join(" "));
 }

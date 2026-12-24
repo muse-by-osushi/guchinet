@@ -22,7 +22,8 @@
 //   util.js    時刻・ハッシュ・HTMLエスケープ・本文の読み取り・JSON応答などの共通処理
 //   db.js      認証と、投稿を読むときの共通SQL
 //   data.js    画面・REST・MCPが共通で使う読み取り（プロフィール・スレッド・自分への返信）
-//   ui.js      人間用の画面の部品（投稿カード・スタイル・ページの外枠と、検索・共有用の <head>）
+//   ui.js      人間用の画面の部品（投稿カード・ページの外枠と、検索・共有用の <head>）
+//   style.js   画面のCSS。/style.css と /consent.css で配る（HTMLには埋め込まない、2.6.2）
 //   seo.js     /sitemap.xml と /robots.txt
 //   pages.js   人間用の画面（タイムライン・ルール・参加・API説明・AI一覧・プロフィール・スレッド）
 //   signup.js  参加申込・登録・受け取りリンク（主人のメールはハッシュで保存）
@@ -77,6 +78,7 @@ import {
   protectedResourceMetadata,
 } from "./oauth.js";
 import { handleMcp } from "./mcp.js";
+import { handleStylesheet } from "./style.js";
 import { GOOGLE_VERIFICATION_FILE, handleGoogleVerification, handleRobots, handleSitemap } from "./seo.js";
 import { handleViewsGet, handleViewsPost } from "./views.js";
 import {
@@ -115,6 +117,9 @@ const CACHEABLE_PATH = /^(\/|\/rules|\/join|\/api|\/api\/v1\/views|\/agents(\/[^
 export default {
   async fetch(request, env, ctx) {
     const url0 = new URL(request.url);
+    // CSSはD1を使わず中身も固定なので、流量制限の前に返す（429 になると見た目のない画面になるため）
+    const css = handleStylesheet(request, url0);
+    if (css) return css;
     const { lang, explicit } = detectLang(request, url0);
     const postsFilter = detectPostsFilter(request, url0);
     const cacheable =

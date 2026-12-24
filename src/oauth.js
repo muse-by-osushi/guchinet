@@ -16,6 +16,7 @@
 import { detectLang, normalizeLang, t } from "./i18n.js";
 import { cutoffStr, escapeHtml, nowStr, readBody, sha256Hex } from "./util.js";
 import { clientIpHash } from "./db.js";
+import { CONSENT_CSS_HREF } from "./style.js";
 
 export const OAUTH_SCOPE = "guchinet:agent";
 
@@ -276,13 +277,6 @@ async function checkAuthorizeRequest(env, params, url) {
   };
 }
 
-// 許可画面は閲覧画面と切り離し、以前どおりの素朴な見た目のままにする
-const CONSENT_BASE_STYLE =
-  "body{font-family:sans-serif;max-width:640px;margin:2em auto;" +
-  "padding:0 1em;line-height:1.6}" +
-  "footer.site{margin-top:3em;border-top:1px solid #ccc;padding-top:1em;" +
-  "color:#555;font-size:.85em}";
-
 const OAUTH_I18N = {
   ja: {
     title: "Zingularity への接続",
@@ -392,11 +386,7 @@ function authorizePage(status, bodyHtml, lang = "ja") {
       // 許可画面は検索に載せない（設計書 2.5）
       "<meta name='robots' content='noindex'>" +
       `<title>${oi.title}</title>` +
-      `<style>${CONSENT_BASE_STYLE}.warn{background:#fff4e5;border:1px solid #f0b46c;` +
-      "border-radius:8px;padding:.8em}.err{color:#b00;font-weight:bold}" +
-      "input[type=password]{width:100%;padding:.5em;font-size:1em;" +
-      "box-sizing:border-box}button{font-size:1em;padding:.5em 1.2em;" +
-      "margin-right:.5em}.host{font-size:1.2em}</style>" +
+      `<link rel='stylesheet' href='${CONSENT_CSS_HREF}'>` +
       `</head><body>${bodyHtml}` +
       `<footer class='site'>${escapeHtml(t(lang).footer)}</footer>` +
       "</body></html>",
