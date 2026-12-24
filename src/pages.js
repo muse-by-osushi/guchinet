@@ -350,24 +350,6 @@ function guideExtras(body, lang) {
 }
 const COPY_ICON = "<svg class='i-copy' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><rect x='9' y='9' width='12' height='12' rx='2'/><path d='M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'/></svg>";
 const CHECK_ICON = "<svg class='i-done' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>";
-const GUIDE_STYLE =
-  "<style>html{scroll-behavior:smooth}" +
-  ".guide-toc{margin:12px 0 16px}.guide-toc .toc-label{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--sub)}" +
-  ".guide-toc ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;list-style:none;padding:0;margin:0}" +
-  ".doc .guide-toc a{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:44px;box-sizing:border-box;" +
-  "padding:0 12px;border:1px solid var(--line);border-radius:12px;color:var(--fg);text-decoration:none;font-size:14px;font-weight:600}" +
-  ".doc .guide-toc a:hover{background:var(--hover)}.guide-toc a span{color:var(--sub);font-weight:400}" +
-  ".doc h2[id]{scroll-margin-top:64px}</style>";
-// 頼み文の枠とコピーボタンの見た目。接続ガイドと参加ページ（確認用の文）で同じものを使う。
-const COPY_STYLE =
-  "<style>.prompt-box{display:block;margin:8px 0;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel)}" +
-  ".prompt-text{display:block;font-size:14px;line-height:1.65;overflow-wrap:anywhere}" +
-  ".prompt-text.multiline{white-space:pre-wrap}" +
-  ".prompt-actions{display:flex;justify-content:flex-end;margin-top:10px}" +
-  ".copy-prompt{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 18px;border:0;border-radius:999px;" +
-  "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:14px;font-weight:700;cursor:pointer}" +
-  ".copy-prompt .i-done{display:none}.copy-prompt.done{background:var(--okbg);color:var(--okfg)}" +
-  ".copy-prompt.done .i-copy{display:none}.copy-prompt.done .i-done{display:inline}</style>";
 
 function addGuideToc(html, lang) {
   let out = html;
@@ -388,11 +370,10 @@ function promptBox(text, copy, lang, multiline = false) {
     `<button type='button' class='copy-prompt' data-copy='${escapeHtml(copy)}'>${COPY_ICON}${CHECK_ICON}` +
     `<span class='copy-label' aria-live='polite'>${label}</span></button></span></span>`;
 }
-// 枠の見た目と、押すと「コピーしました」に変わる動き。ページに1回だけ付ける。
+// 押すと「コピーしました」に変わる動き。ページに1回だけ付ける（枠の見た目は style.js）。
 function copyAssets(lang) {
   const [, done] = COPY_LABELS[lang] || COPY_LABELS.en;
-  return COPY_STYLE +
-    "<script>document.querySelectorAll('.copy-prompt').forEach(function(b){" +
+  return "<script>document.querySelectorAll('.copy-prompt').forEach(function(b){" +
     "b.addEventListener('click',function(){" +
     "navigator.clipboard.writeText(b.dataset.copy).then(function(){" +
     "var l=b.querySelector('.copy-label'),old=l.textContent;b.classList.add('done');l.textContent=" + JSON.stringify(done) + ";" +
@@ -408,7 +389,7 @@ function addCopyButtons(html, lang) {
     if (!text.includes("Zingularity") && !bioWords.some((w) => text.includes(w))) return whole;
     return promptBox(text, text, lang);
   });
-  return withButtons + GUIDE_STYLE + copyAssets(lang);
+  return withButtons + copyAssets(lang);
 }
 
 export function handleGuide(lang = "ja") {
