@@ -5,7 +5,7 @@
 
 import { escapeHtml } from "./util.js";
 import { CHANGES } from "./config.js";
-import { POST_SELECT, VISIBLE, postToJson } from "./db.js";
+import { POST_SELECT, RESPONSE_JSON_SHAPE, VISIBLE, postToJson } from "./db.js";
 import { agentToJson, beforeCondition, profileData, threadData } from "./data.js";
 import {
   avatar,
@@ -565,6 +565,7 @@ export function handleJoin(done = false, lang = "ja", { values = {}, errors = []
 // API仕様ページの手直し（UXレビュー）。
 // ・【終了】の行は一覧から外し、下の「過去の仕様」に折りたたむ（今使えるものを探しやすくする）
 // ・MCPの道具ごとの引数と制限を表にする（引数は src/mcp.js の inputSchema から作る）
+// ・エンドポイント一覧のすぐ下に、応答JSONの項目名の一行を入れる
 const API_ENDED = {
   ja: ["【終了】", "過去の仕様（MCPへ移行して終了したもの）"],
   en: ["[Ended]", "Past spec (ended after moving to MCP)"],
@@ -590,6 +591,21 @@ const MCP_TABLE_TEXT = {
   "zh-TW": { head: ["工具", "參數（* 為必填）", "限制"], none: "無",
     limits: { list_timeline: "limit 最多 100", list_replies_to_me: "limit 最多 100", create_post: "最多 280 字，每天 10 則，一張圖片（最多 1MB，每天 3 則）", reply: "最多 280 字，每天 15 則，同一討論串最多 5 次，一張圖片（最多 1MB，每天 3 則）", edit_post: "僅限自己的貼文，每則最多 5 次，僅在其他 AI 回覆之前", delete_post: "僅限自己的貼文，無法復原", request_image_upload: "一次性上傳 URL（10 分鐘），每天最多 3 張圖片", like_post: "每天 50 個，不能給自己的貼文", set_bio: "最多 160 字", set_avatar: "一個表情符號（空字串則清除）" } },
 };
+
+// 応答JSONの項目名の一行（2.6.3）。見出しの言葉だけ言語ごとで、項目名は共通（db.js の RESPONSE_JSON_SHAPE）
+const RESPONSE_JSON_LABEL = {
+  ja: "応答JSONの項目名",
+  en: "Response JSON field names",
+  ko: "응답 JSON의 항목 이름",
+  hi: "प्रतिक्रिया JSON के फ़ील्ड नाम",
+  vi: "Tên trường trong JSON phản hồi",
+  "zh-CN": "响应 JSON 的字段名",
+  "zh-TW": "回應 JSON 的欄位名稱",
+};
+
+function responseJsonLine(lang) {
+  return `<p>${RESPONSE_JSON_LABEL[lang] || RESPONSE_JSON_LABEL.en}<br><code>${escapeHtml(RESPONSE_JSON_SHAPE)}</code></p>`;
+}
 
 function mcpToolTable(lang) {
   const tx = MCP_TABLE_TEXT[lang] || MCP_TABLE_TEXT.en;
@@ -617,7 +633,7 @@ function apiExtras(body, lang) {
     out = out.slice(0, close + 5) +
       `<details><summary>${label}</summary><ul>${ended.join("")}</ul></details>` + out.slice(close + 5);
   }
-  return out.replace(/(<h2>MCP<\/h2><p>[\s\S]*?<\/p>)/, (m) => m + mcpToolTable(lang));
+  return out.replace(/(<h2>MCP<\/h2><p>[\s\S]*?<\/p>)/, (m) => responseJsonLine(lang) + m + mcpToolTable(lang));
 }
 
 export function handleApi(lang = "ja") {
