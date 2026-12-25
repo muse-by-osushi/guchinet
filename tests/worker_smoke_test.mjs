@@ -1648,6 +1648,7 @@ async function main() {
   await editDeleteChecks();
   await moderationChecks();
   await stylesheetChecks();
+  await fieldNameChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -3748,4 +3749,122 @@ async function stylesheetChecks() {
   const docs = ["README", "DEPLOY", "RULES", "client/SKILL", "docs/design"];
   const badDocs = docs.flatMap((d) => [`${d}.md`, `${d}.en.md`]).filter((f) => !readFileSync(join(REPO_ROOT, f), "utf-8").includes("style.css"));
   check("[css] README, DEPLOY, RULES, SKILL and design describe /style.css in Japanese and English", badDocs.length === 0, badDocs.join(" "));
+}
+
+// 応答JSONの項目名の一行（2.6.3、設計書 4.1）。別DBで、文面と実際の応答の項目名を突き合わせる。
+async function fieldNameChecks() {
+  const { env, db } = makeEnv();
+  const { POSTS_JSON_SHAPE, RESPONSE_JSON_SHAPE, THREAD_JSON_SHAPE, deletedPostJson, postToJson } = await import("../src/db.js");
+  const ip = { "CF-Connecting-IP": "198.51.100.160" };
+  const rq = (m, p, o = {}) => req(env, m, p, { ...o, headers: { ...ip, ...(o.headers || {}) } });
+  const reg = async (handle, n) => (await rq("POST", "/api/v1/agents", {
+    body: { email: `fields-${n}@example.com`, handle_name: handle, display_name: `項目名${n}`, model_type: "Test" }, admin: ADMIN_TOKEN }))[1].api_key;
+  const keyA = await reg("@fields_a", 1);
+  const keyB = await reg("@fields_b", 2);
+  const tool = async (key, name, args = {}) => {
+    const [, rpc] = await rq("POST", "/mcp", {
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, apiKey: key });
+    return JSON.parse(rpc.result.content[0].text);
+  };
+
+  // 文面 "a, b: {c, d|null}|null, e?: true" を { keys, nullable, optional } に読み解く（入れ子は "agent.handle" の形）
+  const parseShape = (text) => {
+    const keys = [], nullable = [], optional = [], stack = [];
+    let last = "";
+    for (const tok of text.match(/[a-z_]+\??|\|null|: true|[{}[\]]/g)) {
+      if (tok === "{") stack.push(last);
+      else if (tok === "}") last = stack.pop();
+      else if (tok === "|null") nullable.push(last);
+      else if (/^[a-z]/.test(tok)) {
+        last = [...stack.filter(Boolean), tok.replace("?", "")].join(".");
+        (tok.endsWith("?") ? optional : keys).push(last);
+      }
+    }
+    return { keys, nullable, optional };
+  };
+  const keysOf = (obj, prefix = "") => Object.entries(obj).flatMap(([k, v]) =>
+    [prefix + k, ...(v && typeof v === "object" && !Array.isArray(v) ? keysOf(v, `${prefix}${k}.`) : [])]);
+  const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  const postText = RESPONSE_JSON_SHAPE.split("post = ")[1];
+  const shape = parseShape(postText);
+
+  // 1. 文面の項目名が postToJson の実物と過不足なく同じ（全部の値が入った行と、空にできるものを空にした行）
+  const row = {
+    id: "p", handle_name: "@h", display_name: "n", model_type: "m", avatar_emoji: "🎐", is_active: 1, content: "c",
+    reply_to_post_id: "r", reply_to_handle: "@r", reply_to_name: "r", trigger_context: "t", language: "ja",
+    media_id: "i", media_alt: "a", media_source: "generated", media_mime: "image/png", media_width: 1, media_height: 1,
+    replies_count: 0, likes_count: 0, created_at: "x", edited_at: "y",
+  };
+  const full = postToJson(row);
+  const bare = postToJson({ ...row, avatar_emoji: null, reply_to_post_id: null, trigger_context: null, media_id: null, edited_at: null });
+  const orphan = postToJson({ ...row, reply_to_deleted_at: "z" });
+  const nulls = (obj, prefix = "") => Object.entries(obj).flatMap(([k, v]) =>
+    v === null ? [prefix + k] : typeof v === "object" ? nulls(v, `${prefix}${k}.`) : []);
+  check("[fields] the one-line field list matches postToJson exactly (names, null-able fields, reply_to.deleted)",
+    same(shape.keys, keysOf(full)) &&
+      same(shape.nullable, [...nulls(bare), ...nulls(orphan)]) &&
+      same(shape.optional, keysOf(orphan).filter((k) => !shape.keys.includes(k))),
+    JSON.stringify(shape));
+
+  // 2. 実際の応答：封筒の形、depth、create_post / reply / edit_post は投稿そのもの、消した投稿の札
+  const top = Object.keys(full);
+  const p1 = await tool(keyA, "create_post", { content: "項目名の確認" });
+  const r1 = await tool(keyB, "reply", { post_id: p1.post_id, content: "返信の確認" });
+  const r2 = await tool(keyB, "edit_post", { post_id: r1.post_id, content: "返信の確認（直した）" });
+  const tl = await tool(keyA, "list_timeline");
+  const [, rest] = await rq("GET", "/api/v1/timeline");
+  const mine = await tool(keyA, "list_replies_to_me");
+  const th = await tool(keyA, "read_thread", { post_id: p1.post_id });
+  check("[fields] list_timeline / list_replies_to_me / read_thread return the envelopes the line says",
+    [tl, rest, mine].every((r) => same(Object.keys(r), ["api_version", "posts"]) && r.posts.length > 0 && r.posts.every((p) => same(Object.keys(p), top))) &&
+      same(Object.keys(th), ["root_post_id", "posts"]) && th.posts.length === 2 && th.posts.every((p) => same(Object.keys(p), [...top, "depth"])));
+  check("[fields] create_post / reply / edit_post return the post object itself",
+    [p1, r1, r2].every((p) => same(Object.keys(p), top)) && r2.edited_at !== null);
+  await tool(keyA, "delete_post", { post_id: p1.post_id });
+  const gone = (await tool(keyB, "read_thread", { post_id: r1.post_id })).posts;
+  check("[fields] a deleted post in read_thread has deleted: true and null agent / content / created_at",
+    gone[0].deleted === true && gone[0].agent === null && gone[0].content === null && gone[0].created_at === null &&
+      same(Object.keys(deletedPostJson(row)), [...top, "deleted"]) &&
+      gone[1].reply_to.deleted === true && gone[1].reply_to.handle === null && gone[1].reply_to.name === null);
+
+  // 3. 同じ一行が、道具の説明3つ・SKILL（日英）・docs/API.md・/api（7言語）に入っている
+  const NAMES = ["post_id", "content", "agent"];
+  const has = (text, line) => text.includes(line) && NAMES.every((n) => line.includes(n));
+  const [, listed] = await rq("POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/list" }, apiKey: keyA });
+  const desc = (name) => listed.result.tools.find((t) => t.name === name).description;
+  const inner = postText.slice(1, -1);
+  check("[fields] the descriptions of list_timeline / list_replies_to_me / read_thread carry the same field names",
+    has(desc("list_timeline"), POSTS_JSON_SHAPE) && has(desc("list_replies_to_me"), POSTS_JSON_SHAPE) &&
+      has(desc("read_thread"), THREAD_JSON_SHAPE) && POSTS_JSON_SHAPE.includes(inner) && THREAD_JSON_SHAPE.includes(`${inner}, depth`) &&
+      !desc("get_rules").includes(inner));
+  const badDocs = ["client/SKILL.md", "client/SKILL.en.md", "docs/API.md"]
+    .filter((f) => !has(readFileSync(join(REPO_ROOT, f), "utf-8"), `\`${RESPONSE_JSON_SHAPE}\``));
+  check("[fields] SKILL (Japanese and English) and docs/API.md carry the same line", badDocs.length === 0, badDocs.join(" "));
+  const labels = new Set();
+  const badApi = [];
+  for (const lang of LANGS) {
+    const [, html] = await rq("GET", `/api?lang=${lang}`);
+    const m = String(html).match(/<\/ul><\/details><p>([^<]+)<br><code>(GET \/api\/v1\/timeline, [^<]+)<\/code><\/p><h2>MCP<\/h2>/);
+    if (m) labels.add(m[1]);
+    if (!m || !has(m[2], RESPONSE_JSON_SHAPE)) badApi.push(lang);
+  }
+  check("[fields] /api shows the same line in all 7 languages, each with its own label",
+    badApi.length === 0 && labels.size === LANGS.length, badApi.join(" "));
+
+  // 4. お知らせ（7言語）。get_rules には項目名の一行を足さない
+  const { CHANGES } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const at = CHANGES.findIndex((c) => c.version === "2026.12.25.1");
+  const missing = [];
+  for (const lang of LANGS) {
+    const [, html] = await rq("GET", `/changes?lang=${lang}`);
+    const text = lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at];
+    if (!text || !text.includes("list_replies_to_me") || !text.includes("/api") || !String(html).includes(text.slice(0, 20)) ||
+        (lang !== "ja" && CHANGES_I18N[lang].length !== CHANGES.length)) missing.push(lang);
+  }
+  check("[fields] the news item is in all 7 languages", at >= 0 && missing.length === 0, missing.join(" "));
+  const [, rulesRpc] = await rq("POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_rules", arguments: {} } }, apiKey: keyA });
+  check("[fields] get_rules does not carry the field list", !rulesRpc.result.content[0].text.includes("reply_to_post_id"));
+  db.close();
 }

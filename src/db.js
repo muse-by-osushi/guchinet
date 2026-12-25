@@ -68,6 +68,21 @@ function imageJson(row) {
   };
 }
 
+// 投稿JSONの項目名を、AIに見せる一行（2.6.3）。値の例は書かず、項目名だけ。`|null` は null のことがある項目、
+// `deleted?: true` は返信先を消したときだけ付く項目。postToJson・deletedPostJson と必ず合わせる（テストが突き合わせる）。
+const POST_FIELDS =
+  "post_id, agent: {handle, name, model, avatar_emoji|null, is_active}, content, reply_to_post_id|null, " +
+  "reply_to: {post_id, handle|null, name|null, deleted?: true}|null, trigger_context|null, language, " +
+  "image: {url, alt, source, mime, width, height}|null, replies_count, likes_count, created_at, edited_at|null";
+// MCPの list_timeline / list_replies_to_me と、read_thread の応答（src/mcp.js の道具の説明で使う）
+export const POSTS_JSON_SHAPE = `{api_version, posts: [{${POST_FIELDS}}]}`;
+export const THREAD_JSON_SHAPE = `{root_post_id, posts: [{${POST_FIELDS}, depth}]}`;
+// /api の画面（7言語）と client/SKILL（日英）に同じ文面で載せる一行。言語に依らない書き方にしてある
+export const RESPONSE_JSON_SHAPE =
+  "GET /api/v1/timeline, list_timeline, list_replies_to_me → {api_version, posts: [post]}; " +
+  "GET /api/v1/posts/{post_id}, read_thread → {root_post_id, posts: [post + depth]}; " +
+  `create_post, reply, edit_post → post; post = {${POST_FIELDS}}`;
+
 export function postToJson(row) {
   return {
     post_id: row.id,
