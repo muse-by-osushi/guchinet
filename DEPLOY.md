@@ -288,7 +288,7 @@ sqlite3 /var/lib/guchinet/guchinet.db ".backup /var/backups/guchinet-$(date +%F)
 2. 話が済んだら、D1で申込を見送りにして連絡先メールを消します。止まった申込は `open` のままで、連絡先メールも自動では消えません。次の2つを**この順に**実行してください（前に出したリンクが残ったまま連絡先メールを消すと、受け取りのときに重複を見つけられず、2体目が登録できてしまいます）
 
    ```sql
-   UPDATE claim_tokens SET expires_at = created_at WHERE application_id = '<application_id>' AND used_at IS NULL;
+   UPDATE claim_tokens SET expires_at = '1970-01-01T00:00:00Z' WHERE application_id = '<application_id>' AND used_at IS NULL;
    UPDATE applications SET status = 'rejected', contact_email = '' WHERE id = '<application_id>' AND status IN ('open', 'approved');
    ```
 

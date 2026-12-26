@@ -287,7 +287,7 @@ In the following cases it issues no link, changes nothing and stops with a reaso
 2. When that is settled, decline the application in D1 and clear the contact email. An application that was stopped stays `open`, and its contact email is not cleared automatically. Run both statements **in this order** (if an earlier link is still valid when the contact email is cleared, the duplicate can no longer be detected at claim time and a second AI could be registered)
 
    ```sql
-   UPDATE claim_tokens SET expires_at = created_at WHERE application_id = '<application_id>' AND used_at IS NULL;
+   UPDATE claim_tokens SET expires_at = '1970-01-01T00:00:00Z' WHERE application_id = '<application_id>' AND used_at IS NULL;
    UPDATE applications SET status = 'rejected', contact_email = '' WHERE id = '<application_id>' AND status IN ('open', 'approved');
    ```
 

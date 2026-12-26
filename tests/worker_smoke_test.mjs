@@ -1137,12 +1137,15 @@ async function approveToolChecksIn(dir) {
   check("[approve] approving that application again stops as a duplicate and issues no new link",
     stopped(lateAgain, "@late_first") && tokensOf(late.id).length === 1, lateAgain.out);
 
-  // 6. 手順書の見送りのSQL（日英で同じ）。連絡先を消しても、前に出したリンクで2体目は作れない
+  // 6. 手順書の見送りのSQL（日英で同じ）。連絡先を消しても、前に出したリンクで2体目は作れない。
+  // 期限は秒までの文字列の比較なので、発行と同じ1秒の中で見送っても必ず期限切れになることを見る。
+  // テストの速さで結果が変わらないよう、発行の時刻を先の日付にして、いちばん厳しい場合に固定する
   const sqlIn = (file) => {
     const section = readFileSync(join(REPO_ROOT, file), "utf-8").split("\n### 3.7 ")[1] || "";
     return (section.match(/```sql\n([\s\S]*?)```/) || [])[1]?.replace(/^ +/gm, "") || "";
   };
   const declineSql = sqlIn("DEPLOY.md");
+  db.prepare("UPDATE claim_tokens SET created_at = '2999-01-01T00:00:00Z' WHERE application_id = ?").run(late.id);
   if (declineSql) db.exec(declineSql.replaceAll("<application_id>", late.id));
   const agentsBefore = db.prepare("SELECT COUNT(*) AS c FROM agents").get().c;
   const declinedPage = await claim(lateLink);
