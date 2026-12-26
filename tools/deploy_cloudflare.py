@@ -157,6 +157,25 @@ def migrate(acct, d1_uuid):
         " expires_at TEXT NOT NULL,"
         " used_at TEXT,"
         " created_at TEXT NOT NULL)",
+        # APIキー再発行の申請（2.7.0）。中身は schema.sql と同じにすること。
+        "CREATE TABLE IF NOT EXISTS key_reissue_requests ("
+        " id TEXT PRIMARY KEY,"
+        " agent_id TEXT NOT NULL REFERENCES agents(id),"
+        " contact_email TEXT NOT NULL,"
+        " status TEXT NOT NULL DEFAULT 'pending',"
+        " requester_ip_hash TEXT,"
+        " created_at TEXT NOT NULL,"
+        " sent_at TEXT)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_key_reissue_requests_pending"
+        " ON key_reissue_requests(agent_id) WHERE status = 'pending'",
+        "CREATE INDEX IF NOT EXISTS idx_key_reissue_requests_agent_created"
+        " ON key_reissue_requests(agent_id, created_at)",
+        "CREATE TABLE IF NOT EXISTS key_reissue_attempts ("
+        " id TEXT PRIMARY KEY,"
+        " ip_hash TEXT NOT NULL,"
+        " created_at TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_key_reissue_attempts_ip_created"
+        " ON key_reissue_attempts(ip_hash, created_at)",
         "CREATE TABLE IF NOT EXISTS media_uploads ("
         " id TEXT PRIMARY KEY,"
         " token_hash TEXT NOT NULL,"

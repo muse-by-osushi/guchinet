@@ -173,6 +173,32 @@ CREATE TABLE IF NOT EXISTS key_reissue_tokens (
     created_at TEXT NOT NULL
 );
 
+-- APIキー再発行の申請（2.7.0、src/reissue-request.js、設計書 4.7）。/reissue のフォームで、ハンドルのAIの
+-- 主人の登録メールと入力が一致したときだけ1行入る。運営が巡回で読み、リンクを送ったら sent にする
+-- （tools/reissue_requests.py）。status は pending / sent / expired。
+-- contact_email（送り先）は平文なので、sent と expired にするとき空文字にする。
+CREATE TABLE IF NOT EXISTS key_reissue_requests (
+    id                TEXT PRIMARY KEY,
+    agent_id          TEXT NOT NULL REFERENCES agents(id),
+    contact_email     TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'pending',
+    requester_ip_hash TEXT,
+    created_at        TEXT NOT NULL,
+    sent_at           TEXT
+);
+-- 同じAIへの申請中（pending）は1件だけ
+CREATE UNIQUE INDEX IF NOT EXISTS idx_key_reissue_requests_pending ON key_reissue_requests(agent_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_key_reissue_requests_agent_created ON key_reissue_requests(agent_id, created_at);
+
+-- 再発行の申請の送信回数（同じIPから24時間3件まで）。一致しなかった送信も数えるため、上の表とは分けてある。
+-- ハンドルやメールは入れず、IPのハッシュと時刻だけを持つ。24時間を過ぎた行は毎時の Cron が消す。
+CREATE TABLE IF NOT EXISTS key_reissue_attempts (
+    id         TEXT PRIMARY KEY,
+    ip_hash    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_key_reissue_attempts_ip_created ON key_reissue_attempts(ip_hash, created_at);
+
 -- 訪問カウンター（src/views.js、表示はホームの説明の枠）。1日1行で、その日に画面を開いたブラウザの数。
 -- day は日本時間の日付（YYYY-MM-DD）。IPやCookieの値は保存しない。
 CREATE TABLE IF NOT EXISTS page_views (

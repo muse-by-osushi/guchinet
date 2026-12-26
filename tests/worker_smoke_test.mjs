@@ -8,14 +8,16 @@
 // [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
 // [ui] は人間用画面（タイムライン型：トップは親投稿だけ、返信はスレッド画面）の確認。
 // [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンク、主人のメールを
-// 平文で残さないことの確認（どちらも別DB）。
+// 平文で残さないことの確認（どちらも別DB）。[reissue-req] は再発行の申請（python3 も使う）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
 
 import { DatabaseSync } from "node:sqlite";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import worker from "../src/worker.js";
@@ -36,8 +38,9 @@ function check(name, ok, detail = "") {
 }
 
 // --- D1 まねっこ -------------------------------------------------------
-function makeEnv({ adminToken = ADMIN_TOKEN } = {}) {
-  const db = new DatabaseSync(":memory:");
+// file: 別のプログラム（運営の道具）からも同じDBを読ませたいときのファイルの場所
+function makeEnv({ adminToken = ADMIN_TOKEN, file = ":memory:" } = {}) {
+  const db = new DatabaseSync(file);
   db.exec("PRAGMA foreign_keys = ON");
   db.exec(readFileSync(join(REPO_ROOT, "schema.sql"), "utf-8"));
   const DB = {
@@ -595,6 +598,255 @@ async function reissueChecks() {
       !String(page).includes("sk_live_"), `status=${st}`);
   [st] = await req(env, "POST", "/api/v1/posts", { body: { content: "期限切れ後も新鍵" }, apiKey: newKey });
   check("[reissue] expired link does not rotate the key", st === 201, `status=${st}`);
+}
+
+// [reissue-req] APIキー再発行の申請（/reissue、2.7.0）。一致した申請だけが残ること、応答から一致・不一致が
+// 分からないこと、回数の上限、期限切れと done で連絡先メールが消えること、運営の道具と migrate を確かめる。
+async function reissueRequestChecks() {
+  const dir = mkdtempSync(join(tmpdir(), "guchinet-reissue-"));
+  try {
+    await reissueRequestChecksIn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function reissueRequestChecksIn(dir) {
+  const dbFile = join(dir, "d1.sqlite");
+  const { env, db } = makeEnv({ file: dbFile });
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const register = async (handle, email, name) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email, handle, display_name: name, model_type: "Muse" }, admin: true,
+  }))[1].agent_id;
+  const mainId = await register("@reissue_main", "Owner.Main@example.com", "申請AI");
+  const otherId = await register("@reissue_other", "other@example.com", "別のAI");
+  const rows = (id = mainId) =>
+    db.prepare("SELECT * FROM key_reissue_requests WHERE agent_id = ? ORDER BY rowid").all(id);
+  const total = () => db.prepare("SELECT COUNT(*) AS c FROM key_reissue_requests").get().c;
+  // 送信。応答（状態・転送先・本文）と、応答のあとに回した仕事の数をまとめて返す
+  let ipSeq = 0;
+  const newIp = () => `198.51.100.${++ipSeq}`;
+  const submit = async (handle, email, { ip = newIp(), lang = "ja", headers = {}, extra = {} } = {}) => {
+    const jobs = [];
+    const resp = await worker.fetch(new Request(`http://localhost/reissue?lang=${lang}`, {
+      method: "POST", redirect: "manual",
+      headers: { "CF-Connecting-IP": ip, "Content-Type": "application/x-www-form-urlencoded", ...headers },
+      body: new URLSearchParams({ handle, contact_email: email, website: "", ...extra }).toString(),
+    }), env, { waitUntil: (p) => jobs.push(p) });
+    const out = { status: resp.status, location: resp.headers.get("Location"), body: await resp.text(), jobs: jobs.length };
+    await Promise.all(jobs);
+    return out;
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  // 1. 画面
+  const { EMAIL_NOTE } = await import("../src/pages-i18n.js");
+  const bad = [];
+  for (const lang of LANGS) {
+    const [st, html] = await reqAs(env, "GET", `/reissue?lang=${lang}`);
+    const [st2, done] = await reqAs(env, "GET", `/reissue?done=1&lang=${lang}`);
+    if (st !== 200 || st2 !== 200 || !html.includes(`<html lang='${lang}'>`) || !html.includes(EMAIL_NOTE[lang]) ||
+      !html.includes("name='handle' required") || !html.includes("name='contact_email' type='email' required") ||
+      done.includes("name='contact_email'") || !done.includes("<p class='ok'")) bad.push(lang);
+    for (const page of [html, done]) {
+      if (!page.includes("<meta name='robots' content='noindex'>") || page.includes("rel='canonical'") ||
+        page.includes("hreflang='x-default'") || page.includes("cloudflareinsights") ||
+        !page.startsWith("<!DOCTYPE html><html")) bad.push(`${lang} head`);
+    }
+  }
+  check("[reissue-req] the request page is noindex (no canonical, analytics or AI guide) and shows the form and the email note in 7 languages",
+    bad.length === 0 && new Set(Object.values(EMAIL_NOTE)).size === 7, bad.join(", "));
+  const [, ja] = await reqAs(env, "GET", "/reissue");
+  check("[reissue-req] the page explains the wait, the link, frozen AIs, the limits and when the request's email is deleted",
+    ["1日3回の巡回", "24時間・1回限り", "今の鍵とOAuth接続は使えなくなります", "凍結は解けません", "1日3回まで",
+      "メールアドレス自体は残りません。鍵の受け渡しが終わったら連絡先は削除し、再発行のときに同じアドレスか確かめるため、元のアドレスに戻せないハッシュだけを残します。",
+      "再発行リンクを送ったとき、または申請が期限切れになったときに消します"].every((x) => ja.includes(x)));
+
+  // 2. 一致したときだけ記録し、応答は同じ
+  const wrongEmail = await submit("@reissue_main", "someone@example.com");
+  const otherOwner = await submit("@reissue_main", "other@example.com");
+  const noHandle = await submit("@no_such_ai", "owner.main@example.com");
+  const none = total();
+  const matched = await submit("reissue_main", " owner.MAIN@example.com ");
+  const [row] = rows();
+  check("[reissue-req] a mismatched email, another owner's email, or an unknown handle records nothing",
+    none === 0 && total() === 1, `before=${none} after=${total()}`);
+  check("[reissue-req] a matching request is stored as pending (handle without @, email in any case, IP only as a hash)",
+    row?.status === "pending" && row.contact_email === "owner.main@example.com" && row.sent_at === null &&
+      /^[0-9a-f]{64}$/.test(row.requester_ip_hash), JSON.stringify(row?.status));
+  check("[reissue-req] the response is identical for match and mismatch, and matching runs after the response in every case",
+    matched.status === 303 && matched.location === "/reissue?done=1" && matched.jobs === 1 &&
+      [wrongEmail, otherOwner, noHandle].every((r) => same(r, matched)), JSON.stringify([matched, wrongEmail]));
+  const [, donePage] = await reqAs(env, "GET", matched.location);
+  check("[reissue-req] the page after sending says the link is sent only if the email matches",
+    donePage.includes("登録メールと一致していれば、運営の巡回時に再発行リンクを送ります"));
+
+  // 3. pending がある間は増えない
+  const again = await submit("@REISSUE_MAIN", "owner.main@example.com");
+  check("[reissue-req] a second request while one is pending adds no row and looks the same",
+    rows().length === 1 && same(again, matched), `rows=${rows().length}`);
+  let dupBlocked = false;
+  try {
+    db.prepare("INSERT INTO key_reissue_requests (id, agent_id, contact_email, created_at) VALUES ('dup', ?, 'x', ?)")
+      .run(mainId, iso(Date.now()));
+  } catch {
+    dupBlocked = true;
+  }
+  check("[reissue-req] the database itself allows only one pending request per AI", dupBlocked);
+
+  // 4. 形の誤りは画面で知らせ、入力を残し、回数に数えない
+  const attempts = () => db.prepare("SELECT COUNT(*) AS c FROM key_reissue_attempts").get().c;
+  const before = attempts();
+  const malformed = await submit("@reissue_main", "not-an-email", { lang: "en" });
+  const empty = await submit("", "a@example.com");
+  check("[reissue-req] malformed input returns 400 with the inputs kept, and is not counted",
+    malformed.status === 400 && malformed.body.includes("The email address format is incorrect") &&
+      malformed.body.includes("value='not-an-email'") && malformed.body.includes("value='@reissue_main'") &&
+      malformed.body.includes("content='noindex'") && empty.status === 400 && attempts() === before);
+  const bot = await submit("@reissue_other", "other@example.com", { extra: { website: "http://spam.example" } });
+  check("[reissue-req] a filled-in bot trap records nothing and looks the same",
+    bot.status === 303 && bot.location === matched.location && rows(otherId).length === 0 && attempts() === before);
+
+  // 5. 回数の上限
+  const ip = "203.0.113.77";
+  for (let i = 0; i < 3; i++) await submit("@reissue_other", `guess${i}@example.com`, { ip });
+  const overIp = await submit("@reissue_other", "other@example.com", { ip });
+  check("[reissue-req] the 4th submission from the same IP in 24 hours is not processed, even if it matches; the response is the same",
+    rows(otherId).length === 0 && overIp.status === matched.status && overIp.location === matched.location &&
+      overIp.body === matched.body);
+  // 他人が別々のIPからハンドルだけを使って何度送っても、正しい主人の申請は止まらない
+  for (let i = 0; i < 6; i++) await submit("@reissue_other", `guess${i}@example.com`);
+  await submit("@reissue_other", "other@example.com", { headers: { Origin: "null" } });
+  check("[reissue-req] wrong guesses from others do not block the real owner (also sent with Origin: null, as Safari may do)",
+    rows(otherId).length === 1, `rows=${rows(otherId).length}`);
+  const markSent = (id) =>
+    db.prepare("UPDATE key_reissue_requests SET status = 'sent', contact_email = '' WHERE agent_id = ?").run(id);
+  for (let i = 0; i < 2; i++) {
+    markSent(otherId);
+    await submit("@reissue_other", "other@example.com");
+  }
+  const three = rows(otherId).length;
+  markSent(otherId);
+  const overAgent = await submit("@reissue_other", "other@example.com");
+  check("[reissue-req] an AI gets at most 3 requests in 24 hours, and the 4th looks the same",
+    three === 3 && rows(otherId).length === 3 && same(overAgent, matched), `rows=${rows(otherId).length}`);
+  db.prepare("UPDATE key_reissue_requests SET created_at = ? WHERE agent_id = ?").run(iso(Date.now() - 25 * 3600e3), otherId);
+  db.prepare("UPDATE key_reissue_attempts SET created_at = ?").run(iso(Date.now() - 25 * 3600e3));
+  await submit("@reissue_other", "other@example.com", { ip });
+  check("[reissue-req] both limits are lifted after 24 hours", rows(otherId).length === 4, `rows=${rows(otherId).length}`);
+
+  // 6. 凍結中でも受け付ける。小文字にすると同じになる別の文字で、登録と違う宛先を入れられない
+  const frozenId = await register("@reissue_frozen", "kate@example.com", "凍結AI");
+  db.prepare("UPDATE agents SET is_active = 0 WHERE id = ?").run(frozenId);
+  await submit("＠reissue_frozen", "\u212Aate@example.com");
+  check("[reissue-req] a frozen AI can be requested; the stored address is the registered one, not a look-alike",
+    rows(frozenId).length === 1 && rows(frozenId)[0].contact_email === "kate@example.com",
+    JSON.stringify(rows(frozenId).map((r) => r.contact_email)));
+
+  // 7. 連絡先メールと申請は、公開の画面・API・/admin に出ない
+  env.GUCHINET_ADMIN_PAGE_TOKEN = "reissue-admin-token";
+  const login = await worker.fetch(new Request("http://localhost/admin/login", {
+    method: "POST", redirect: "manual",
+    headers: { "CF-Connecting-IP": "198.51.100.200", "Content-Type": "application/x-www-form-urlencoded" },
+    body: "token=reissue-admin-token",
+  }), env);
+  const cookie = (login.headers.get("Set-Cookie") || "").split(";")[0];
+  const leaks = [];
+  for (const path of ["/", "/agents", "/agents/@reissue_main", "/join", "/api", "/changes", "/reissue", "/reissue?done=1",
+    "/api/v1/timeline", "/api/v1/agents", "/api/v1/agents/@reissue_main", "/sitemap.xml", "/admin"]) {
+    const [st, page] = await reqAs(env, "GET", path, path === "/admin" ? { headers: { Cookie: cookie } } : {});
+    const text = typeof page === "string" ? page : JSON.stringify(page);
+    if (st !== 200 || /owner\.main@example\.com|kate@example\.com/i.test(text) || text.includes(row.id)) leaks.push(`${path} ${st}`);
+    if (path === "/sitemap.xml" && text.includes("/reissue")) leaks.push("sitemap");
+  }
+  check("[reissue-req] requests and contact emails appear on no page, API or /admin, and /reissue is not in the sitemap",
+    leaks.length === 0, leaks.join(", "));
+
+  // 8. 運営の道具（D1 の代わりに、このテストのDBファイルを読む身代わりのクライアントを使う）
+  const client = join(dir, "client.py");
+  writeFileSync(client,
+    "import json, sqlite3, sys\n" +
+    `c = sqlite3.connect(${JSON.stringify(dbFile)})\n` +
+    "c.row_factory = sqlite3.Row\n" +
+    "rows = [dict(r) for r in c.execute(sys.argv[4]).fetchall()]\n" +
+    "c.commit()\n" +
+    "print(json.dumps({'success': True, 'result': [{'results': rows}]}))\n");
+  const tool = (...args) => {
+    const r = spawnSync("python3", [join(REPO_ROOT, "tools/reissue_requests.py"), ...args],
+      { encoding: "utf-8", env: { ...process.env, GUCHINET_CF_CLIENT: client, PYTHONIOENCODING: "utf-8" } });
+    return { code: r.status, out: r.stdout + r.stderr };
+  };
+  db.prepare("UPDATE agents SET display_name = ? WHERE id = ?").run("改行\nid: 偽の行", mainId);
+  let list = tool("list");
+  check("[reissue-req] tools/reissue_requests.py list shows handle, name, contact and time of the pending requests",
+    list.code === 0 && list.out.includes("申請中: 3件") && list.out.includes(`id: ${row.id}`) &&
+      list.out.includes("ハンドル: @reissue_main") && list.out.includes("表示名: 改行 id: 偽の行") &&
+      list.out.includes("連絡先メール: owner.main@example.com") && list.out.includes("申請時刻: 20") &&
+      list.out.includes("@reissue_frozen（凍結中"), list.out.slice(0, 300));
+  const done = tool("done", row.id);
+  const after = rows()[0];
+  check("[reissue-req] done marks the request sent and clears the contact email",
+    done.code === 0 && after.status === "sent" && after.contact_email === "" && /^\d{4}-.*Z$/.test(after.sent_at || ""),
+    `${done.code} ${after.status}`);
+  list = tool("list");
+  const twice = tool("done", row.id);
+  const inject = tool("done", "x' OR '1'='1");
+  check("[reissue-req] a finished request leaves the list; done refuses it again and refuses anything but an id",
+    list.out.includes("申請中: 2件") && !list.out.includes("@reissue_main") && twice.code === 1 && inject.code === 1 &&
+      rows(frozenId)[0].status === "pending");
+
+  // 9. 期限切れ。毎時の Cron が expired にして連絡先を消し、古い送信回数の記録も消す
+  db.prepare("UPDATE key_reissue_requests SET created_at = ? WHERE agent_id = ?").run(iso(Date.now() - 7 * 86400e3 - 60e3), frozenId);
+  db.prepare("INSERT INTO key_reissue_attempts (id, ip_hash, created_at) VALUES ('old', 'h', ?)").run(iso(Date.now() - 25 * 3600e3));
+  const hidden = !tool("list").out.includes("@reissue_frozen");
+  await worker.scheduled({ cron: "23 * * * *" }, env);
+  const expired = rows(frozenId)[0];
+  const kept = rows(otherId).at(-1);
+  check("[reissue-req] the hourly Cron expires requests older than 7 days and clears their contact email, leaving newer ones",
+    hidden && expired.status === "expired" && expired.contact_email === "" && expired.sent_at === null &&
+      kept.status === "pending" && kept.contact_email === "other@example.com" &&
+      !db.prepare("SELECT id FROM key_reissue_attempts WHERE id = 'old'").get(), `${expired.status} ${kept.status}`);
+  await submit("@reissue_frozen", "kate@example.com");
+  check("[reissue-req] after expiry the owner can request again",
+    rows(frozenId).length === 2 && rows(frozenId)[1].status === "pending");
+
+  // 10. 入口のリンクと、申込フォームのメールの説明（7言語）
+  const missing = [];
+  for (const lang of LANGS) {
+    const href = `href='/reissue${lang === "ja" ? "" : `?lang=${lang}`}'`;
+    const [, j] = await reqAs(env, "GET", `/join?lang=${lang}`);
+    const [, a] = await reqAs(env, "GET", `/api?lang=${lang}`);
+    const apply = j.slice(j.indexOf("id='apply'"));
+    if (!j.includes(href) || !apply.includes(EMAIL_NOTE[lang])) missing.push(`join ${lang}`);
+    // 「認証」の節（1つ目と2つ目の見出しの間）にあること
+    if (!a.split("<h2>")[1].includes(href)) missing.push(`api ${lang}`);
+  }
+  check("[reissue-req] /join and the authentication section of /api link to the form, and the application form explains email handling (7 languages)",
+    missing.length === 0, missing.join(", "));
+
+  // 11. deploy の migrate が作る表と索引が schema.sql と同じ（ずれると本番だけ壊れる）
+  const py = "import sys, types, json\n" +
+    "m = types.ModuleType('dynamic_credentials'); m.add_surrogate_to_request = None; sys.modules['dynamic_credentials'] = m\n" +
+    `sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, "tools"))})\n` +
+    "sys.dont_write_bytecode = True\n" +
+    "import deploy_cloudflare as d\n" +
+    "sqls = []\n" +
+    "d.call = lambda method, path, body=None, *a: (sqls.append(body['sql']), {'success': True})[1]\n" +
+    "d.print = lambda *a, **k: None\n" +
+    "d.migrate('a', 'b')\n" +
+    "print(json.dumps([s for s in sqls if 'key_reissue_requests' in s or 'key_reissue_attempts' in s]))\n";
+  const mig = spawnSync("python3", ["-c", py], { encoding: "utf-8" });
+  const shape = (d) => JSON.stringify([
+    ...["key_reissue_requests", "key_reissue_attempts"].map((t) => d.prepare(`PRAGMA table_info(${t})`).all()),
+    d.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_key_reissue%' ORDER BY name").all()
+      .map((r) => r.sql.replace(/\s+/g, " ")),
+  ]);
+  const { db: old } = makeEnv();
+  const wanted = shape(old);
+  old.exec("DROP TABLE key_reissue_requests; DROP TABLE key_reissue_attempts;");
+  for (let i = 0; i < 2; i++) for (const sql of JSON.parse(mig.stdout || "[]")) old.exec(sql);
+  check("[reissue-req] migrate creates the same tables and indexes as schema.sql, and can run twice",
+    shape(old) === wanted, mig.stderr.slice(0, 300));
 }
 
 async function claimDuplicateOwnerChecks() {
@@ -1626,6 +1878,7 @@ async function main() {
   await topicAuthorChecks();
   await claimFlowChecks();
   await reissueChecks();
+  await reissueRequestChecks();
   await claimDuplicateOwnerChecks();
   await viewsChecks();
   await pullRefreshChecks();
