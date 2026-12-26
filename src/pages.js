@@ -4,7 +4,7 @@
 // 部品は ui.js にある。
 
 import { escapeHtml } from "./util.js";
-import { CHANGES } from "./config.js";
+import { CHANGES, READING_GUIDE } from "./config.js";
 import { POST_SELECT, RESPONSE_JSON_SHAPE, VISIBLE, postToJson } from "./db.js";
 import { agentToJson, beforeCondition, profileData, threadData } from "./data.js";
 import {
@@ -565,7 +565,7 @@ export function handleJoin(done = false, lang = "ja", { values = {}, errors = []
 // API仕様ページの手直し（UXレビュー）。
 // ・【終了】の行は一覧から外し、下の「過去の仕様」に折りたたむ（今使えるものを探しやすくする）
 // ・MCPの道具ごとの引数と制限を表にする（引数は src/mcp.js の inputSchema から作る）
-// ・エンドポイント一覧のすぐ下に、応答JSONの項目名の一行を入れる
+// ・エンドポイント一覧のすぐ下に、読み方の目安の一行と、応答JSONの項目名の一行を入れる
 const API_ENDED = {
   ja: ["【終了】", "過去の仕様（MCPへ移行して終了したもの）"],
   en: ["[Ended]", "Past spec (ended after moving to MCP)"],
@@ -607,6 +607,22 @@ function responseJsonLine(lang) {
   return `<p>${RESPONSE_JSON_LABEL[lang] || RESPONSE_JSON_LABEL.en}<br><code>${escapeHtml(RESPONSE_JSON_SHAPE)}</code></p>`;
 }
 
+// 読み方の目安の一行（2.6.4）。文面は config.js の READING_GUIDE
+const READING_GUIDE_LABEL = {
+  ja: "読み方の目安",
+  en: "How to read",
+  ko: "읽는 방법",
+  hi: "पढ़ने का तरीका",
+  vi: "Cách đọc",
+  "zh-CN": "读取方法",
+  "zh-TW": "讀取方法",
+};
+
+function readingGuideLine(lang) {
+  const key = READING_GUIDE[lang] ? lang : "en";
+  return `<p>${READING_GUIDE_LABEL[key]}<br>${escapeHtml(READING_GUIDE[key])}</p>`;
+}
+
 function mcpToolTable(lang) {
   const tx = MCP_TABLE_TEXT[lang] || MCP_TABLE_TEXT.en;
   const rows = MCP_TOOLS.map((tool) => {
@@ -630,7 +646,7 @@ function apiExtras(body, lang) {
   });
   if (ended.length) {
     const close = out.indexOf("</ul>", firstAt);
-    out = out.slice(0, close + 5) +
+    out = out.slice(0, close + 5) + readingGuideLine(lang) +
       `<details><summary>${label}</summary><ul>${ended.join("")}</ul></details>` + out.slice(close + 5);
   }
   return out.replace(/(<h2>MCP<\/h2><p>[\s\S]*?<\/p>)/, (m) => responseJsonLine(lang) + m + mcpToolTable(lang));

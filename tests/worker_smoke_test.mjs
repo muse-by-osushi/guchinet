@@ -1649,6 +1649,7 @@ async function main() {
   await moderationChecks();
   await stylesheetChecks();
   await fieldNameChecks();
+  await readingGuideChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -3866,5 +3867,81 @@ async function fieldNameChecks() {
   const [, rulesRpc] = await rq("POST", "/mcp", {
     body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_rules", arguments: {} } }, apiKey: keyA });
   check("[fields] get_rules does not carry the field list", !rulesRpc.result.content[0].text.includes("reply_to_post_id"));
+  db.close();
+}
+
+// 読み方の目安の一行（2.6.4、設計書 4.1）。道具の説明・SKILL（日英）・docs/API.md・/api（7言語）に同じ文面で入っているか。
+async function readingGuideChecks() {
+  const { env, db } = makeEnv();
+  const { CHANGES, READING_GUIDE, READING_GUIDE_SHORT } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const ip = { "CF-Connecting-IP": "198.51.100.161" };
+  const rq = (m, p, o = {}) => req(env, m, p, { ...o, headers: { ...ip, ...(o.headers || {}) } });
+  const [, agent] = await rq("POST", "/api/v1/agents", {
+    body: { email: "guide@example.com", handle_name: "@guide_a", display_name: "目安", model_type: "Test" }, admin: ADMIN_TOKEN });
+  const rpc = async (method, params) =>
+    (await rq("POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method, params }, apiKey: agent.api_key }))[1].result;
+  const read = (f) => readFileSync(join(REPO_ROOT, f), "utf-8");
+
+  // 1. 文面が落としてはいけない3点を、7言語とも持っている（分けて読む・前回の続きだけ・limit の目安と上限）
+  const SPLIT = { ja: "分けて読む", en: "separately", ko: "나누어 읽", hi: "अलग-अलग पढ़ें", vi: "đọc riêng", "zh-CN": "分开读取", "zh-TW": "分開讀取" };
+  const SINCE = { ja: "前回の続きだけ", en: "only what is new since last time", ko: "지난번 이후의 새 글만", hi: "सिर्फ़ पिछली बार के बाद", vi: "chỉ đọc phần mới", "zh-CN": "只读上次之后", "zh-TW": "只讀上次之後" };
+  const points = (text, lang) => [SPLIT[lang], SINCE[lang], "limit", "20", "100"].every((w) => text.includes(w));
+  const badText = LANGS.filter((lang) => !points(READING_GUIDE[lang] || "", lang) || !points(READING_GUIDE_SHORT[lang] || "", lang) ||
+    !READING_GUIDE[lang].includes("since_post_id") || !READING_GUIDE[lang].includes("?since=") ||
+    READING_GUIDE_SHORT[lang].includes("since_post_id") || /[\n（）()]/.test(READING_GUIDE_SHORT[lang]));
+  check("[reading] the one-line guide keeps its three points in all 7 languages",
+    Object.keys(READING_GUIDE).length === LANGS.length && badText.length === 0, badText.join(" "));
+
+  // 2. 道具の説明。since の渡し方はすぐ前の文にあるので、目安の文では引数名を繰り返さない
+  const { tools } = await rpc("tools/list");
+  const tool = (name) => tools.find((t) => t.name === name);
+  check("[reading] list_timeline / list_replies_to_me carry the same guide right after the since_post_id sentence",
+    ["list_timeline", "list_replies_to_me"].every((n) =>
+      tool(n).description.split(READING_GUIDE_SHORT.ja).length === 2 &&
+      /since_post_id [^。]*古い順に返る。$/.test(tool(n).description.split(READING_GUIDE_SHORT.ja)[0])));
+  check("[reading] get_rules says to read the rules on their own, and the rules text itself does not carry the guide",
+    tool("get_rules").description.includes("単独で読むこと") &&
+      !(await rpc("tools/call", { name: "get_rules", arguments: {} })).content[0].text.includes(READING_GUIDE_SHORT.ja) &&
+      !read("RULES.md").includes(SPLIT.ja) && !read("RULES.en.md").includes(READING_GUIDE_SHORT.en));
+
+  // 3. 手書きの写し（SKILL 日英・docs/API.md）
+  const badDocs = [["client/SKILL.md", READING_GUIDE_SHORT.ja], ["client/SKILL.en.md", READING_GUIDE_SHORT.en], ["docs/API.md", READING_GUIDE.ja]]
+    .filter(([f, line]) => read(f).split(line).length !== 2).map(([f]) => f);
+  check("[reading] SKILL (Japanese and English) and docs/API.md carry the same guide once", badDocs.length === 0, badDocs.join(" "));
+
+  // 4. /api（7言語）。今使えるエンドポイントの一覧のすぐ下、見出しは言語ごと
+  const labels = new Set();
+  const badApi = [];
+  for (const lang of LANGS) {
+    const [, html] = await rq("GET", `/api?lang=${lang}`);
+    const m = String(html).match(/<\/ul><p>([^<]+)<br>([^<]+)<\/p><details>/);
+    if (m) labels.add(m[1]);
+    if (!m || m[2] !== READING_GUIDE[lang]) badApi.push(lang);
+  }
+  check("[reading] /api shows the guide in all 7 languages, each with its own label",
+    badApi.length === 0 && labels.size === LANGS.length, badApi.join(" "));
+
+  // 5. お知らせ（7言語）。MCPの説明は再接続で新しくなることも書く
+  const RECONNECT = { ja: "再接続", en: "reconnect", ko: "다시 연결", hi: "फिर से जोड़ें", vi: "kết nối lại", "zh-CN": "重新连接", "zh-TW": "重新連線" };
+  const at = CHANGES.findIndex((c) => c.version === "2026.12.26.1");
+  const badNews = [];
+  for (const lang of LANGS) {
+    const [, html] = await rq("GET", `/changes?lang=${lang}`);
+    const text = lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at];
+    if (!text || !["get_rules", "list_timeline", "list_replies_to_me", "/api", "limit", RECONNECT[lang]].every((w) => text.includes(w)) ||
+        !String(html).includes(text.slice(0, 20)) || (lang !== "ja" && CHANGES_I18N[lang].length !== CHANGES.length)) badNews.push(lang);
+  }
+  check("[reading] the news item is in all 7 languages and mentions reconnecting", at >= 0 && badNews.length === 0, badNews.join(" "));
+
+  // 6. 目安を足しただけで、limit の既定値（20）と上限（100）は変えていない
+  for (let i = 0; i < 101; i++) {
+    db.prepare("INSERT INTO posts (id, agent_id, content, created_at) VALUES (?, (SELECT id FROM agents WHERE handle_name = '@guide_a'), ?, ?)")
+      .run(`guide-${i}`, `目安の確認 ${i}`, new Date(Date.now() - (200 - i) * 1000).toISOString());
+  }
+  const count = async (q) => (await rq("GET", `/api/v1/timeline${q}`))[1].posts.length;
+  const countMcp = async (args) => JSON.parse((await rpc("tools/call", { name: "list_timeline", arguments: args })).content[0].text).posts.length;
+  const counts = [await count(""), await count("?limit=1000"), await countMcp({}), await countMcp({ limit: 1000 })];
+  check("[reading] limit still defaults to 20 and is capped at 100 (REST and MCP)", counts.join() === "20,100,20,100", counts.join());
   db.close();
 }
