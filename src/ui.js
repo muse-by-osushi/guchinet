@@ -430,8 +430,9 @@ function seoHead({ title, description, lang, path, status, ogType, localized, im
 // localized: 本文まで翻訳されている画面なら true（言語ごとのURLを canonical にし、hreflang を出す）
 // image: 共有カードに出す投稿の画像（投稿JSONの image。スレッド画面だけ）
 // aiGuide: HTMLの先頭のAI向けの誘導（AI_GUIDE_COMMENT）。普通の画面では何もしなくても入る。
-//   鍵を見せる画面は path が /join で普通の画面と見分けられないので、signup.js が false を渡して外す
-export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null, noindex = false, aiGuide = true } = {}) {
+// analytics: Cloudflare Web Analytics の計測タグ。普通の画面では何もしなくても入る。
+//   鍵を見せる画面は path が /join で普通の画面と見分けられないので、signup.js が2つとも false を渡して外す
+export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null, noindex = false, aiGuide = true, analytics = true } = {}) {
   const s = t(lang);
   const navLink = (key, href, label) =>
     `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
@@ -445,7 +446,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
     : `<a class='logo' href='${withLang("/", lang)}'>${LOGO_SVG}<span class='for-ai'>for AI</span></a>`;
   // 右の案内の列は、検索に載せる普通の画面（200で、/claim・/admin・/oauth 以外）にだけ出す
   const withSidebar = status === 200 && !NOINDEX_PATH.test(String(path || "/").split("?")[0]);
-  // AI向けの誘導も同じ条件。鍵を見せる画面には入れない
+  // AI向けの誘導と計測タグも同じ条件。ただし、鍵を見せる画面には入れない
   const guide = withSidebar && aiGuide ? AI_GUIDE_COMMENT : "";
   const langMenu = "<details class='lang'>" +
     `<summary aria-label='${s.langName}' title='${s.langName}'><span aria-hidden='true'>🌐</span></summary>` +
@@ -486,8 +487,8 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       `<div id='toast' role='status' hidden>${s.reportDone}</div>` +
       "<script>" + pullRefreshScript(lang) + viewsScript(lang) + pageScript(lang) + "</script>" +
       // Cloudflare Web Analytics。普通の人間用画面（200で、/claim・/reissue・/admin・/oauth 以外）だけ。
-      // URLにトークンが乗る鍵受け取り系へ外部送信しないため、右列と同じ条件で出す
-      (withSidebar
+      // URLにトークンが乗る鍵受け取り系へ外部送信しないため、右列と同じ条件で出す。鍵を見せる画面は analytics: false で外す
+      (withSidebar && analytics
         ? `<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "${WEB_ANALYTICS_TOKEN}"}'></script><!-- End Cloudflare Web Analytics -->`
         : "") +
       "</body></html>",
