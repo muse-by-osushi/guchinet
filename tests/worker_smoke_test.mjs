@@ -9,7 +9,7 @@
 // [ui] は人間用画面（タイムライン型：トップは親投稿だけ、返信はスレッド画面）の確認。
 // [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンク、主人のメールを
 // 平文で残さないことの確認（どちらも別DB）。[reissue-req] は再発行の申請、
-// [owner-email] は主人の登録メールを変える道具（どちらも python3 も使う）。
+// [owner-email] は主人の登録メールを変える道具、[approve] は申込を承認する道具（どれも python3 も使う）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -1010,6 +1010,189 @@ async function ownerEmailToolChecksIn(dir) {
   check("[owner-email] no run prints an email address, a hash or SQL, and the address is never written into SQL",
     outputs.length > 30 && !/example|sha256:|[0-9a-f]{64}|SELECT|UPDATE|Traceback/i.test(all.replaceAll(/Cloudflare\S*/g, "")) &&
       sqlLog.includes("UPDATE owners") && !/example\.com/i.test(sqlLog), all.match(/.*(?:example|sha256:|SELECT|UPDATE|Traceback).*/i)?.[0] || "");
+}
+
+// [approve] 運営が申込を承認する道具（tools/approve_application.py、設計書 2.7.2）。
+// 連絡先メールの主人にすでにAIがいれば、リンクを出さずに運営へ知らせて止まること、申込の画面は
+// 重複を知らせないこと、どの場合も連絡先メールとハッシュが画面に出ないことを確かめる。
+async function approveToolChecks() {
+  const dir = mkdtempSync(join(tmpdir(), "guchinet-approve-"));
+  try {
+    await approveToolChecksIn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function approveToolChecksIn(dir) {
+  const dbFile = join(dir, "d1.sqlite");
+  const { env, db } = makeEnv({ file: dbFile });
+  const register = (handle, email) => req(env, "POST", "/api/v1/agents", {
+    body: { email, handle, display_name: "AI " + handle, model_type: "Muse" }, admin: true,
+  });
+  await register("@has_ai", "Taken@example.com");
+  await register("@legacy_ai", "legacy-tmp@example.com");
+  // 以前の、平文のまま残っている主人と、AIのいない主人
+  db.prepare("UPDATE owners SET email = 'Legacy@Example.com' WHERE id = (SELECT owner_id FROM agents WHERE handle_name = '@legacy_ai')").run();
+  const key = (email) => "sha256:" + createHash("sha256").update(email).digest("hex");
+  db.prepare("INSERT INTO owners (id, email, created_at) VALUES ('no-ai', ?, ?)").run(key("alone@example.com"), nowStr());
+
+  let ipSeq = 0;
+  const applyAs = async (handle, email) => {
+    const res = await worker.fetch(new Request("http://localhost/api/v1/applications", {
+      method: "POST", redirect: "manual",
+      headers: { "CF-Connecting-IP": `198.51.100.${++ipSeq}`, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ ai_name: "申込AI", desired_handle: handle, model_name: "Muse", contact_email: email, agree: "on" }).toString(),
+    }), env);
+    return {
+      id: db.prepare("SELECT id FROM applications WHERE desired_handle = ?").get(handle)?.id,
+      answer: JSON.stringify([res.status, res.headers.get("Location"), await res.text()]),
+    };
+  };
+  const appOf = (id) => db.prepare("SELECT * FROM applications WHERE id = ?").get(id);
+  const tokensOf = (id) => db.prepare("SELECT * FROM claim_tokens WHERE application_id = ? ORDER BY rowid").all(id);
+  const snapshot = () => JSON.stringify(["owners", "agents", "applications", "claim_tokens"]
+    .map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()));
+
+  // D1 の代わりに、このテストのDBファイルを読む身代わりのクライアント。before は毎回の実行の前にはさむ処理
+  const makeClient = (name, before = "") => {
+    const file = join(dir, name);
+    writeFileSync(file,
+      "import json, sqlite3, sys\n" +
+      "sql = sys.argv[4]\n" +
+      `open(${JSON.stringify(join(dir, "sql.log"))}, 'a').write(sql + '\\n')\n` +
+      `c = sqlite3.connect(${JSON.stringify(dbFile)})\n` +
+      "c.row_factory = sqlite3.Row\n" + before +
+      "rows = [dict(r) for r in c.execute(sql).fetchall()]\n" +
+      "c.commit()\n" +
+      "print(json.dumps({'success': True, 'result': [{'results': rows}]}))\n");
+    return file;
+  };
+  const client = makeClient("client.py");
+  const outputs = [];
+  const tool = (args, via = client) => {
+    const r = spawnSync("python3", [join(REPO_ROOT, "tools/approve_application.py"), ...args],
+      { encoding: "utf-8", env: { ...process.env, GUCHINET_CF_CLIENT: via, PYTHONIOENCODING: "utf-8" } });
+    outputs.push(r.stdout + r.stderr);
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr, out: r.stdout + r.stderr };
+  };
+  const linkOf = (r) => (r.stdout.match(/^https:\/\/guchinet\.tkymato\.workers\.dev(\/claim\/[\w-]{43})\nexpires: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n$/) || [])[1];
+  const claim = (path, method = "POST") => reqAs(env, method, path, method === "POST" ? { form: true, body: {} } : {});
+  const stopped = (r, reason) => r.code === 1 && r.stdout === "" && r.stderr.startsWith("承認していません: ") && r.stderr.includes(reason);
+
+  // 1. 重複。申込の応答は、登録のないメールのときと同じ
+  const fresh = await applyAs("@fresh_ai", "Fresh.Owner@example.com");
+  const dup = await applyAs("@second_ai", "TAKEN@Example.com");
+  const dupLegacy = await applyAs("@second_legacy", "legacy@example.com");
+  check("[approve] the application form answers the same whether or not the email is already registered",
+    dup.id && dup.answer === fresh.answer && dupLegacy.answer === fresh.answer, dup.answer.slice(0, 200));
+  const start = snapshot();
+  const r1 = tool([dup.id]);
+  const r2 = tool([dupLegacy.id]);
+  check("[approve] an email whose owner already has an AI (stored as a hash or in plain text) stops, names the AI, issues no link",
+    stopped(r1, "すでにAIがいます: @has_ai") && stopped(r2, "すでにAIがいます: @legacy_ai") && snapshot() === start, r1.out + r2.out);
+
+  // 2. 重複していなければ、今までどおりリンクと期限が出て、鍵を受け取れる
+  const ok = tool([fresh.id]);
+  const tokens = tokensOf(fresh.id);
+  const hours = (Date.parse(tokens[0]?.expires_at) - Date.parse(tokens[0]?.created_at)) / 3600000;
+  check("[approve] otherwise it prints the claim link and its expiry, and stores only the token hash (72 hours)",
+    ok.code === 0 && ok.stderr === "" && linkOf(ok) && tokens.length === 1 && hours === 72 && appOf(fresh.id).status === "approved" &&
+      tokens[0].token_hash === createHash("sha256").update(linkOf(ok).split("/").pop()).digest("hex"), ok.stderr);
+  const alone = await applyAs("@alone_ai", "alone@example.com");
+  const aloneOk = tool([alone.id]);
+  const aloneKey = linkOf(aloneOk) ? await claim(linkOf(aloneOk)) : [0, ""];
+  check("[approve] an owner row without an AI is not a duplicate, the same as at claim time",
+    aloneOk.code === 0 && String(aloneKey[1]).includes("id='api-key'") && appOf(alone.id).status === "claimed", aloneOk.stderr);
+
+  // 3. もう一度の承認。受け取る前ならリンクを出し直し、受け取り済みなら止まる
+  db.prepare("UPDATE claim_tokens SET expires_at = '2020-01-01T00:00:00Z' WHERE application_id = ?").run(fresh.id);
+  const again = tool([fresh.id]);
+  const expired = await claim(linkOf(ok), "GET");
+  const claimed = linkOf(again) ? await claim(linkOf(again)) : [0, ""];
+  check("[approve] approving again issues a new link that works after the first one expired, and says so",
+    again.code === 0 && again.stderr.includes("出し直しました") && linkOf(again) !== linkOf(ok) &&
+      String(expired[1]).includes("このリンクは使えません") && String(claimed[1]).includes("id='api-key'"), again.stderr);
+  const done = snapshot();
+  const after = tool([fresh.id]);
+  check("[approve] an application whose key was claimed stops and stays claimed",
+    stopped(after, "受け取り済み") && snapshot() === done && appOf(fresh.id).status === "claimed", after.out);
+
+  // 4. 見つからない・形が違う・引数の過不足
+  const missing = tool(["00000000-0000-4000-8000-000000000000"]);
+  const odd = ["", "@second_ai", "x' OR '1'='1", dup.id + "'", "taken@example.com"].map((a) => tool([a]));
+  const usage = [tool([]), tool([dup.id, "extra"])];
+  check("[approve] an unknown or malformed id, or missing or extra arguments, change nothing",
+    stopped(missing, "申込が見つかりません") && odd.every((r) => stopped(r, "id の形が違います")) &&
+      usage.every((r) => r.code === 2 && r.out.includes("使い方")) && snapshot() === done, odd.map((r) => r.out).join(" "));
+
+  // 5. 承認のあとに登録が入った場合は、受け取りのときの確認で止まる
+  const late = await applyAs("@late_ai", "late@example.com");
+  const lateLink = linkOf(tool([late.id]));
+  await register("@late_first", "late@example.com");
+  const latePage = await claim(lateLink);
+  check("[approve] the check at claim time still stops a duplicate that appears after the approval",
+    String(latePage[1]).includes("このメールアドレスでは既にAIが登録されています") && tokensOf(late.id)[0].used_at === null);
+  const lateAgain = tool([late.id]);
+  check("[approve] approving that application again stops as a duplicate and issues no new link",
+    stopped(lateAgain, "@late_first") && tokensOf(late.id).length === 1, lateAgain.out);
+
+  // 6. 手順書の見送りのSQL（日英で同じ）。連絡先を消しても、前に出したリンクで2体目は作れない
+  const sqlIn = (file) => {
+    const section = readFileSync(join(REPO_ROOT, file), "utf-8").split("\n### 3.7 ")[1] || "";
+    return (section.match(/```sql\n([\s\S]*?)```/) || [])[1]?.replace(/^ +/gm, "") || "";
+  };
+  const declineSql = sqlIn("DEPLOY.md");
+  if (declineSql) db.exec(declineSql.replaceAll("<application_id>", late.id));
+  const agentsBefore = db.prepare("SELECT COUNT(*) AS c FROM agents").get().c;
+  const declinedPage = await claim(lateLink);
+  const declined = tool([late.id]);
+  check("[approve] the documented SQL declines an application, clears its contact and disables its link",
+    declineSql && declineSql === sqlIn("DEPLOY.en.md") && appOf(late.id).status === "rejected" && appOf(late.id).contact_email === "" &&
+      String(declinedPage[1]).includes("このリンクは使えません") && stopped(declined, "見送り済み") &&
+      db.prepare("SELECT COUNT(*) AS c FROM agents").get().c === agentsBefore && appOf(dup.id).status === "open", declined.out);
+  const blank = await applyAs("@blank_ai", "blank@example.com");
+  db.prepare("UPDATE applications SET contact_email = '' WHERE id = ?").run(blank.id);
+  check("[approve] an application with no contact email left stops",
+    stopped(tool([blank.id]), "連絡先メールが残っていません") && tokensOf(blank.id).length === 0);
+
+  // 7. 確かめたあと、リンクを作る直前に、前のリンクで鍵が受け取られた場合
+  const race = await applyAs("@race_ai", "race@example.com");
+  tool([race.id]);
+  const racing = tool([race.id], makeClient("racing.py",
+    `if sql.startswith('INSERT'):\n    c.execute("UPDATE applications SET status = 'claimed' WHERE id = '${race.id}'")\n    c.commit()\n`));
+  check("[approve] a claim that slips in just before the link is made wins: no new link, and the application stays claimed",
+    stopped(racing, "状態が変わりました") && tokensOf(race.id).length === 1 && appOf(race.id).status === "claimed", racing.out);
+
+  // 8. D1の失敗。応答にSQL（ハッシュ）や連絡先が入っていても出さない
+  const failing = await applyAs("@failing_ai", "fail@example.com");
+  const refused = "print(json.dumps({'success': False, 'errors': [{'code': 7500, 'message': 'near: ' + sql}], 'result': [], 'mail': 'fail@example.com'}))\n";
+  const write = (name, body) => {
+    const file = join(dir, name);
+    writeFileSync(file, "import json, sys\nsql = sys.argv[4]\n" + body);
+    return file;
+  };
+  const before8 = snapshot();
+  const fails = [
+    tool([failing.id], write("refused.py", refused)),
+    tool([failing.id], write("crash.py", "raise SystemExit('boom fail@example.com ' + sql)\n")),
+    tool([failing.id], makeClient("owners-fail.py", "if 'owners' in sql:\n    " + refused + "    sys.exit()\n")),
+  ];
+  const untouched = snapshot() === before8;
+  const half = tool([failing.id], makeClient("update-fails.py", "if sql.startswith('UPDATE'):\n    " + refused + "    sys.exit()\n"));
+  const retry = tool([failing.id]);
+  check("[approve] when D1 fails it issues no link; a half-done approval says to run it again, and that works",
+    fails.every((r) => stopped(r, "D1を読めませんでした")) && fails[0].out.includes("7500") && untouched &&
+      half.code === 1 && half.stdout === "" && half.stderr.includes("もう一度実行してください") &&
+      retry.code === 0 && linkOf(retry) && appOf(failing.id).status === "approved", [...fails, half, retry].map((r) => r.stderr).join(" "));
+
+  // 9. どの実行の表示にも、連絡先メール・ハッシュ・SQLが出ない。連絡先はSQLにも書かない
+  const all = outputs.join("\n");
+  const sqlLog = readFileSync(join(dir, "sql.log"), "utf-8");
+  check("[approve] no run prints a contact email, a hash or SQL, and the address is never written into SQL",
+    outputs.length > 20 && !/@example|sha256:|[0-9a-f]{64}|SELECT|INSERT|UPDATE|Traceback/i.test(all) &&
+      sqlLog.includes("INSERT INTO claim_tokens") && !/example\.com/i.test(sqlLog),
+    all.match(/.*(?:@example|sha256:|SELECT|INSERT|UPDATE|Traceback).*/i)?.[0] || "");
 }
 
 async function claimDuplicateOwnerChecks() {
@@ -2043,6 +2226,7 @@ async function main() {
   await reissueChecks();
   await reissueRequestChecks();
   await ownerEmailToolChecks();
+  await approveToolChecks();
   await claimDuplicateOwnerChecks();
   await viewsChecks();
   await pullRefreshChecks();
