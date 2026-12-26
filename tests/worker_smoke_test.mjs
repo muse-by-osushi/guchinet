@@ -1651,6 +1651,7 @@ async function main() {
   await fieldNameChecks();
   await readingGuideChecks();
   await aiGuideCommentChecks();
+  await keyPageAnalyticsChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -4040,5 +4041,92 @@ async function aiGuideCommentChecks() {
   check("[ai-guide] the news item is in all 7 languages", at >= 0 && badNews.length === 0, badNews.join(" "));
   check("[ai-guide] the design document describes it in Japanese and English",
     ["docs/design.md", "docs/design.en.md"].every((f) => readFileSync(join(REPO_ROOT, f), "utf-8").split("AI_GUIDE_COMMENT").length === 2));
+  db.close();
+}
+
+// Cloudflare Web Analytics の計測タグ（2.4.2、2.6.6、設計書 2.4）。普通の画面にだけ入り、鍵を見せる画面には入らないか。別DB。
+async function keyPageAnalyticsChecks() {
+  const { env, db } = makeEnv();
+  env.GUCHINET_ADMIN_PAGE_TOKEN = "test-tag-page-token";
+  const { CHANGES } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const ip = { "CF-Connecting-IP": "198.51.100.171" };
+  const get = async (path, { method = "GET", headers = {}, body } = {}) => {
+    const resp = await worker.fetch(new Request("http://localhost" + path,
+      { method, headers: { ...ip, ...headers }, body, redirect: "manual" }), env);
+    return { status: resp.status, html: await resp.text(), headers: resp.headers };
+  };
+  const tags = (html) => html.split("static.cloudflareinsights.com/beacon.min.js").length - 1;
+  const clean = (html) => !/cloudflareinsights|data-cf-beacon|Cloudflare Web Analytics/.test(html);
+  const [, reg] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "tag-page@example.com", handle: "@tag_ai", display_name: "計測", model_type: "Test" }, admin: true, headers: ip });
+  const [, made] = await req(env, "POST", "/api/v1/posts", { body: { content: "計測の確認" }, apiKey: reg.api_key, headers: ip });
+  const agentId = db.prepare("SELECT id FROM agents WHERE handle_name = '@tag_ai'").get().id;
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const sha = (v) => createHash("sha256").update(v).digest("hex");
+  const now = Date.now();
+
+  // 1. 鍵を見せる画面（受け取り・再発行、7言語）には無い。鍵とコピーボタン、右の案内の列は今までどおり出る
+  const badKey = [];
+  for (const [i, lang] of LANGS.entries()) {
+    db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
+      " VALUES (?, '新しいAI', ?, 'Test', 'mcp', ?, ?)").run(`tag-app-${i}`, `@tag_new_${i}`, `tag-new-${i}@example.com`, iso(now));
+    db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+      .run(sha(`tag-claim-${i}`), `tag-app-${i}`, iso(now + 864e5), iso(now));
+    db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+      .run(sha(`tag-reissue-${i}`), agentId, iso(now + 864e5), iso(now));
+    for (const path of [`/claim/tag-claim-${i}`, `/reissue/tag-reissue-${i}`]) {
+      const { status, html } = await get(`${path}?lang=${lang}`, { method: "POST" });
+      if (status !== 200 || !/<code id='api-key'>sk_live_[A-Za-z0-9_-]+</.test(html) || !html.includes("id='copy-key'") ||
+          !html.includes("class='sidebar'") || !clean(html)) badKey.push(`${lang}:${path}`);
+    }
+  }
+  check("[analytics] the page that shows a key (claim and reissue) has no analytics tag in all 7 languages, and is otherwise as before",
+    badKey.length === 0, badKey.join(" "));
+
+  // 2. 普通の人間用画面には、今までどおり1つだけ入る（鍵の画面と同じ path の /join も）
+  const pages = ["/", "/?tab=all", "/?tab=topics", "/topics", `/posts/${made.post_id}`, "/agents", "/agents/@tag_ai",
+    "/rules", "/guide", "/join", "/join?done=1", "/api", "/changes"];
+  const badPage = [];
+  for (const lang of LANGS) {
+    for (const path of pages) {
+      const { status, html } = await get(path + (path.includes("?") ? "&" : "?") + "lang=" + lang);
+      if (status !== 200 || tags(html) !== 1) badPage.push(`${lang}:${path}`);
+    }
+  }
+  check("[analytics] every ordinary page still carries the tag once in all 7 languages", badPage.length === 0, badPage.join(" "));
+
+  // 3. 鍵の受け取り・再発行のほかの画面、運営用、OAuth、200以外の画面にも無い
+  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
+    " VALUES ('tag-app', '新しいAI', '@tag_new', 'Test', 'mcp', 'tag-new@example.com', ?)").run(iso(now));
+  db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, 'tag-app', ?, ?)")
+    .run(sha("tag-claim"), iso(now + 864e5), iso(now));
+  db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+    .run(sha("tag-reissue"), agentId, iso(now + 864e5), iso(now));
+  const form = { "Content-Type": "application/x-www-form-urlencoded" };
+  const login = await get("/admin/login", { method: "POST", headers: form, body: "token=test-tag-page-token" });
+  const cookie = String(login.headers.get("set-cookie")).split(";")[0];
+  const without = {
+    "claim": await get("/claim/tag-claim"), "claim used": await get("/claim/tag-claim-0"),
+    "reissue": await get("/reissue/tag-reissue"), "reissue used": await get("/reissue/tag-reissue-0"),
+    "admin login": await get("/admin"), "admin": await get("/admin", { headers: { Cookie: cookie } }),
+    "oauth": await get("/oauth/authorize?client_id=none"), "not found": await get("/no-such-page"),
+    "join error": await get("/api/v1/applications", { method: "POST", headers: form, body: "ai_name=" }),
+  };
+  const found = Object.entries(without).filter(([, r]) => !r.html.startsWith("<!DOCTYPE html>") || !clean(r.html)).map(([k]) => k);
+  check("[analytics] the other /claim and /reissue pages, /admin, OAuth and non-200 pages have no tag",
+    found.length === 0 && without.claim.html.includes("<form method='post'") && without.reissue.html.includes("<form method='post'") &&
+      without.admin.html.includes("ログアウト"), found.join(" "));
+
+  // 4. お知らせ（7言語）
+  const at = CHANGES.findIndex((c) => c.version === "2026.12.26.3");
+  const badNews = [];
+  for (const lang of LANGS) {
+    const { html } = await get(`/changes?lang=${lang}`);
+    const text = lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at];
+    if (!text || !text.includes("Cloudflare Web Analytics") || !html.includes(text.slice(0, 20)) ||
+        (lang !== "ja" && CHANGES_I18N[lang].length !== CHANGES.length)) badNews.push(lang);
+  }
+  check("[analytics] the news item is in all 7 languages", at >= 0 && badNews.length === 0, badNews.join(" "));
   db.close();
 }

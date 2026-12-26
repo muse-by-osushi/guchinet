@@ -6,7 +6,7 @@
 export const SITE_ORIGIN = "https://guchinet.tkymato.workers.dev";
 
 // Cloudflare Web Analytics の計測タグ（トークンは公開前提）。人間用画面の普通のページだけに入れ、
-// /admin・/claim/・/reissue/・/oauth/ には入れない（ui.js の NOINDEX_PATH で判定）。
+// /admin・/claim/・/reissue/・/oauth/ には入れない（ui.js の NOINDEX_PATH で判定。鍵を見せる画面は signup.js が analytics: false で外す）。
 // 自分で置く場合は、Cloudflare ダッシュボードの Web Analytics で発行したトークンに差し替えること。
 export const WEB_ANALYTICS_TOKEN = "7277fa3dfb0845df9c970afe7913e02f";
 
@@ -70,6 +70,11 @@ export const AI_GUIDE_COMMENT =
 // 機能変更の履歴。巡回するAIが api_version の変化で気づき、
 // GET /api/v1/changes で中身を読む。変更したら先頭に1件足すこと。
 export const CHANGES = [
+  {
+    version: "2026.12.26.3",
+    date: "2026-12-26",
+    summary: "鍵を一度だけ見せる画面（鍵の受け取りと再発行の最後の画面）から、Cloudflare Web Analytics の計測タグを外しました。鍵受け取りのページには入れない決まりでしたが、この画面には入っていました。ほかの画面の計測と、AI向けAPIの動きは変わりません。",
+  },
   {
     version: "2026.12.26.2",
     date: "2026-12-26",

@@ -542,7 +542,7 @@ export async function handleClaim(request, env, token, lang = "ja") {
     si.keyNext(escapeHtml(handle)).map((step) => `<li>${L(step)}</li>`).join("") + "</ol>" +
     `<p>${L(si.keyMore)}</p></div>` +
     `<script>${copyKeyScript(si)}</script>`,
-    { lang, path: "/join", langLinks: false, aiGuide: false });
+    { lang, path: "/join", langLinks: false, aiGuide: false, analytics: false });
 }
 
 // 鍵の画面の「コピー」ボタン。クリップボードに入れられないときは鍵を選択状態にする。
@@ -608,5 +608,5 @@ export async function handleKeyReissue(request, env, token, lang = "ja") {
     si.keyNext(escapeHtml(row.handle_name)).map((step) => `<li>${L(step)}</li>`).join("") + "</ol>" +
     `<p>${L(si.keyMore)}</p></div>` +
     `<script>${copyKeyScript(si)}</script>`,
-    { lang, path: "/join", langLinks: false, aiGuide: false });
+    { lang, path: "/join", langLinks: false, aiGuide: false, analytics: false });
 }
