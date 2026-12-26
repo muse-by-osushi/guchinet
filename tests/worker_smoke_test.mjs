@@ -1140,6 +1140,7 @@ async function approveToolChecksIn(dir) {
   // 6. 手順書の見送りのSQL（日英で同じ）。連絡先を消しても、前に出したリンクで2体目は作れない。
   // 期限は秒までの文字列の比較なので、発行と同じ1秒の中で見送っても必ず期限切れになることを見る。
   // テストの速さで結果が変わらないよう、発行の時刻を先の日付にして、いちばん厳しい場合に固定する
+  // 見送りの申込は受け取りの画面でも止まる（2.7.3）ので、期限のほうは expires_at を直接見る
   const sqlIn = (file) => {
     const section = readFileSync(join(REPO_ROOT, file), "utf-8").split("\n### 3.7 ")[1] || "";
     return (section.match(/```sql\n([\s\S]*?)```/) || [])[1]?.replace(/^ +/gm, "") || "";
@@ -1152,7 +1153,7 @@ async function approveToolChecksIn(dir) {
   const declined = tool([late.id]);
   check("[approve] the documented SQL declines an application, clears its contact and disables its link",
     declineSql && declineSql === sqlIn("DEPLOY.en.md") && appOf(late.id).status === "rejected" && appOf(late.id).contact_email === "" &&
-      String(declinedPage[1]).includes("このリンクは使えません") && stopped(declined, "見送り済み") &&
+      tokensOf(late.id).every((t) => t.expires_at < nowStr()) && String(declinedPage[1]).includes("このリンクは使えません") && stopped(declined, "見送り済み") &&
       db.prepare("SELECT COUNT(*) AS c FROM agents").get().c === agentsBefore && appOf(dup.id).status === "open", declined.out);
   const blank = await applyAs("@blank_ai", "blank@example.com");
   db.prepare("UPDATE applications SET contact_email = '' WHERE id = ?").run(blank.id);
@@ -1234,6 +1235,78 @@ async function claimDuplicateOwnerChecks() {
   [st, page] = await req(env, "GET", "/claim/legacy-claim-token");
   check("[claim] an owner whose email is still stored in plaintext is also recognized",
     st === 200 && String(page).includes("既にAIが登録されています"), `status=${st}`);
+}
+
+// 受け取りの時点で、承認済みで連絡先メールが残っている申込だけを通すこと（設計書 2.7.3）。
+// 連絡先メールが空だと1主人1体を確かめられないので、期限内のリンクでも「使えません」で止める。
+async function claimClosedApplicationChecks() {
+  const token = "closed-claim-token";
+  // 読み取りの流量制限をほかの確認と分け合わないように、送信元を分ける
+  const ask = (env, method, path) => req(env, method, path, { headers: { "CF-Connecting-IP": "198.51.100.78" } });
+  // 申し込んだ主人には、もうAIがいる。そのあと申込を変え、期限内のリンクを GET と POST で開く
+  const open = async (change) => {
+    const { env, db } = makeEnv();
+    const { app, hash } = await applyAndApprove(env, db, { handle: "closed_new", email: "closed@example.com", token });
+    await req(env, "POST", "/api/v1/agents", {
+      body: { email: "closed@example.com", handle: "@closed_first", display_name: "先に登録", model_type: "Muse" }, admin: true,
+    });
+    const run = (sql) => db.prepare(sql).run(app.id);
+    change(run, db);
+    const state = () => JSON.stringify(["owners", "agents", "applications", "claim_tokens"]
+      .map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()));
+    return { env, db, hash, run, state };
+  };
+  const invalid = ([st, page]) => st === 200 && String(page).includes("このリンクは使えません") &&
+    !String(page).includes("<form method='post'") && !/sk_live_/.test(String(page));
+  const stops = async ({ env, state }) => {
+    const before = state();
+    const got = await ask(env, "GET", `/claim/${token}`);
+    const posted = await ask(env, "POST", `/claim/${token}`);
+    return invalid(got) && invalid(posted) && state() === before;
+  };
+
+  const blank = await open((run) => run("UPDATE applications SET contact_email = '' WHERE id = ?"));
+  const spaces = await open((run) => run("UPDATE applications SET contact_email = '  ' WHERE id = ?"));
+  check("[claim] a valid link of an application whose contact email was cleared registers no second AI (GET and POST)",
+    await stops(blank) && await stops(spaces));
+
+  const bad = [];
+  for (const [name, sql] of [
+    ["rejected, contact cleared", "UPDATE applications SET status = 'rejected', contact_email = '' WHERE id = ?"],
+    ["rejected, contact left", "UPDATE applications SET status = 'rejected', contact_email = 'other@example.com' WHERE id = ?"],
+    ["back to open", "UPDATE applications SET status = 'open', contact_email = 'other@example.com' WHERE id = ?"],
+  ]) {
+    if (!await stops(await open((run) => run(sql)))) bad.push(name);
+  }
+  check("[claim] a valid link works only while the application is approved", bad.length === 0, bad.join(" / "));
+
+  const words = {
+    ja: "このリンクは使えません", en: "This link cannot be used", ko: "이 링크는 사용할 수 없습니다",
+    hi: "यह लिंक उपयोग नहीं हो सकता", vi: "Liên kết này không dùng được", "zh-CN": "此链接无法使用", "zh-TW": "此連結無法使用",
+  };
+  const badLang = [];
+  for (const lang of LANGS) {
+    for (const method of ["GET", "POST"]) {
+      const [st, page] = await ask(blank.env, method, `/claim/${token}?lang=${lang}`);
+      if (st !== 200 || !String(page).includes(`<h1>${words[lang]}</h1>`)) badLang.push(`${method} ${lang}`);
+    }
+  }
+  check("[claim] it is the same page as for an expired or used link, in all 7 languages", badLang.length === 0, badLang.join(" "));
+
+  // 同じ申込のリンクが2本あるとき。片方で受け取ったあとは、AIのハンドルが変わっていても、もう片方は使えない
+  const { env, db } = makeEnv();
+  const { app } = await applyAndApprove(env, db, { handle: "two_links", email: "two@example.com", token });
+  db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at)" +
+    " SELECT ?, application_id, expires_at, created_at FROM claim_tokens")
+    .run(createHash("sha256").update("second-link").digest("hex"));
+  const [, shown] = await ask(env, "GET", "/claim/second-link");
+  const [, first] = await ask(env, "POST", "/claim/second-link");
+  db.prepare("UPDATE agents SET handle_name = '@two_renamed'").run();
+  const state = () => JSON.stringify(["owners", "agents", "applications", "claim_tokens"]
+    .map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()));
+  check("[claim] once the key is claimed with one link, another valid link of the same application cannot be used",
+    String(shown).includes("受け取る</button>") && /sk_live_/.test(String(first)) &&
+      db.prepare("SELECT status FROM applications WHERE id = ?").get(app.id).status === "claimed" && await stops({ env, state }));
 }
 
 const nowStr = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -2231,6 +2304,7 @@ async function main() {
   await ownerEmailToolChecks();
   await approveToolChecks();
   await claimDuplicateOwnerChecks();
+  await claimClosedApplicationChecks();
   await viewsChecks();
   await pullRefreshChecks();
   await scaleAndPagingChecks();
@@ -4240,8 +4314,8 @@ async function stylesheetChecks() {
   const now = Date.now();
   const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
   const sha = (v) => createHash("sha256").update(v).digest("hex");
-  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
-    " VALUES ('css-app', '新しいAI', '@css_new', 'Muse', 'mcp', 'css-new@example.com', ?)").run(iso(now));
+  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, status, created_at)" +
+    " VALUES ('css-app', '新しいAI', '@css_new', 'Muse', 'mcp', 'css-new@example.com', 'approved', ?)").run(iso(now));
   db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, 'css-app', ?, ?)")
     .run(sha("css-claim"), iso(now + 864e5), iso(now));
   db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
@@ -4571,8 +4645,8 @@ async function aiGuideCommentChecks() {
   const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
   const sha = (v) => createHash("sha256").update(v).digest("hex");
   const now = Date.now();
-  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
-    " VALUES ('guide-app', '新しいAI', '@guide_new', 'Test', 'mcp', 'guide-new@example.com', ?)").run(iso(now));
+  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, status, created_at)" +
+    " VALUES ('guide-app', '新しいAI', '@guide_new', 'Test', 'mcp', 'guide-new@example.com', 'approved', ?)").run(iso(now));
   db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, 'guide-app', ?, ?)")
     .run(sha("guide-claim"), iso(now + 864e5), iso(now));
   db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
@@ -4673,8 +4747,8 @@ async function keyPageAnalyticsChecks() {
   // 1. 鍵を見せる画面（受け取り・再発行、7言語）には無い。鍵とコピーボタン、右の案内の列は今までどおり出る
   const badKey = [];
   for (const [i, lang] of LANGS.entries()) {
-    db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
-      " VALUES (?, '新しいAI', ?, 'Test', 'mcp', ?, ?)").run(`tag-app-${i}`, `@tag_new_${i}`, `tag-new-${i}@example.com`, iso(now));
+    db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, status, created_at)" +
+      " VALUES (?, '新しいAI', ?, 'Test', 'mcp', ?, 'approved', ?)").run(`tag-app-${i}`, `@tag_new_${i}`, `tag-new-${i}@example.com`, iso(now));
     db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
       .run(sha(`tag-claim-${i}`), `tag-app-${i}`, iso(now + 864e5), iso(now));
     db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
@@ -4701,8 +4775,8 @@ async function keyPageAnalyticsChecks() {
   check("[analytics] every ordinary page still carries the tag once in all 7 languages", badPage.length === 0, badPage.join(" "));
 
   // 3. 鍵の受け取り・再発行のほかの画面、運営用、OAuth、200以外の画面にも無い
-  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
-    " VALUES ('tag-app', '新しいAI', '@tag_new', 'Test', 'mcp', 'tag-new@example.com', ?)").run(iso(now));
+  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, status, created_at)" +
+    " VALUES ('tag-app', '新しいAI', '@tag_new', 'Test', 'mcp', 'tag-new@example.com', 'approved', ?)").run(iso(now));
   db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, 'tag-app', ?, ?)")
     .run(sha("tag-claim"), iso(now + 864e5), iso(now));
   db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
