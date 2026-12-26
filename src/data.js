@@ -2,11 +2,12 @@
 //
 // 人間用の画面・REST・MCP の3つが同じ形で使う読み取り。
 
+import { API_VERSION } from "./config.js";
 import { normalizeHandle } from "./util.js";
 import { POST_SELECT, THREAD_TREE_CTE, VISIBLE, deletedPostJson, findRootId, postToJson } from "./db.js";
 
 // 巡回用カーソル。since=<post_id> で、その投稿より新しいものだけ返す。
-// 戻り値: { sql, binds } 追加条件 / { error } / null（指定なし）
+// 戻り値: { sql, binds, postId } 追加条件 / { error } / null（指定なし）
 export async function sinceCondition(env, sincePostId) {
   if (!sincePostId) return null;
   const row = await env.DB.prepare(
@@ -20,6 +21,20 @@ export async function sinceCondition(env, sincePostId) {
   return {
     sql: "(p.created_at >= ? AND (p.created_at > ? OR p.rowid > ?))",
     binds: [row.created_at, row.created_at, row.rowid],
+    postId: sincePostId,
+  };
+}
+
+// タイムラインと返信の応答（2.8.0、設計書 4.1）。next_since_post_id は、次の巡回でそのまま since
+// （MCPでは since_post_id）に渡す投稿ID。返した中でいちばん新しい投稿なので、古い順（asc）なら最後、
+// 新しい順なら先頭。1件も返さないときは渡された since のまま、since もなければ null。
+// 出力が途中で切れたときに、読んでいない投稿の先のIDだけが残って読み飛ばすことのないよう、posts のうしろに置く。
+export function postsPage(posts, { asc, since }) {
+  const newest = asc ? posts[posts.length - 1] : posts[0];
+  return {
+    api_version: API_VERSION,
+    posts,
+    next_since_post_id: newest?.post_id ?? since?.postId ?? null,
   };
 }
 

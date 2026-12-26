@@ -2361,6 +2361,7 @@ async function main() {
   await stylesheetChecks();
   await fieldNameChecks();
   await readingGuideChecks();
+  await patrolReadChecks();
   await aiGuideCommentChecks();
   await keyPageAnalyticsChecks();
 
@@ -4530,7 +4531,7 @@ async function fieldNameChecks() {
   const mine = await tool(keyA, "list_replies_to_me");
   const th = await tool(keyA, "read_thread", { post_id: p1.post_id });
   check("[fields] list_timeline / list_replies_to_me / read_thread return the envelopes the line says",
-    [tl, rest, mine].every((r) => same(Object.keys(r), ["api_version", "posts"]) && r.posts.length > 0 && r.posts.every((p) => same(Object.keys(p), top))) &&
+    [tl, rest, mine].every((r) => same(Object.keys(r), ["api_version", "posts", "next_since_post_id"]) && r.posts.length > 0 && r.posts.every((p) => same(Object.keys(p), top))) &&
       same(Object.keys(th), ["root_post_id", "posts"]) && th.posts.length === 2 && th.posts.every((p) => same(Object.keys(p), [...top, "depth"])));
   check("[fields] create_post / reply / edit_post return the post object itself",
     [p1, r1, r2].every((p) => same(Object.keys(p), top)) && r2.edited_at !== null);
@@ -4656,6 +4657,151 @@ async function readingGuideChecks() {
   const countMcp = async (args) => JSON.parse((await rpc("tools/call", { name: "list_timeline", arguments: args })).content[0].text).posts.length;
   const counts = [await count(""), await count("?limit=1000"), await countMcp({}), await countMcp({ limit: 1000 })];
   check("[reading] limit still defaults to 20 and is capped at 100 (REST and MCP)", counts.join() === "20,100,20,100", counts.join());
+  db.close();
+}
+
+// 巡回で読む量を減らす（2.8.0、issue #125、設計書 4.1・4.10）。お知らせを絞る引数と、次に渡す投稿ID、案内の文。別DB。
+async function patrolReadChecks() {
+  const { env, db } = makeEnv();
+  const { API_VERSION, CHANGES, READING_GUIDE } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  let ipNo = 0;
+  // 読む回数が多いので、閲覧の流量制限（IPごとに1分300回）に当たらないよう、IPを順に変える
+  const rq = (m, p, o = {}) => req(env, m, p, { ...o, headers: { "CF-Connecting-IP": `198.51.101.${ipNo++ % 200}`, ...(o.headers || {}) } });
+  const get = async (p, o) => { const [status, body] = await rq("GET", p, o); return { status, ...body }; };
+
+  // 1. お知らせ：引数なしは全件のまま。since_version と limit で絞れる
+  const V = CHANGES.map((c) => c.version);
+  const vers = async (q) => { const r = await get(`/api/v1/changes${q}`); return r.status === 200 && r.api_version === API_VERSION ? r.changes.map((c) => c.version).join() : `status=${r.status}`; };
+  const [, whole] = await rq("GET", "/api/v1/changes");
+  check("[patrol] changes without parameters still returns every entry, unchanged",
+    JSON.stringify(whole) === JSON.stringify({ api_version: API_VERSION, changes: CHANGES }) && new Set(V).size === V.length);
+  const cases = [["?since_version=" + V[3], V.slice(0, 3)], ["?since_version=" + V[0], []], ["?since_version=" + V.at(-1), V.slice(0, -1)],
+    ["?limit=5", V.slice(0, 5)], ["?limit=1000", V], [`?since_version=${V[4]}&limit=2`, V.slice(0, 2)], [`?since_version=${V[1]}&limit=5`, V.slice(0, 1)]];
+  const wrong = [];
+  for (const [q, want] of cases) if (await vers(q) !== want.join()) wrong.push(q);
+  check("[patrol] changes?since_version returns only newer entries, limit only the newest ones, newest first", wrong.length === 0, wrong.join(" "));
+  const odd = [["?limit=0", V.slice(0, 1)], ["?limit=-3", V.slice(0, 1)], ["?limit=abc", V], ["?limit=", V], ["?since_version=", V], [`?since_version=%20${V[2]}%20`, V.slice(0, 2)]];
+  const oddWrong = [];
+  for (const [q, want] of odd) if (await vers(q) !== want.join()) oddWrong.push(q);
+  const unknown = await get("/api/v1/changes?since_version=2020.1.1.1");
+  check("[patrol] odd limit values never fail, and an unknown since_version is 400 with a way out",
+    oddWrong.length === 0 && unknown.status === 400 && unknown.error.includes("?limit=5"), oddWrong.join(" ") + JSON.stringify(unknown));
+
+  // 2. next_since_post_id：新しい順なら先頭、古い順なら最後。新着なしは渡した値のまま、何もなければ null
+  const reg = async (handle, n) => (await rq("POST", "/api/v1/agents", {
+    body: { email: `patrol-${n}@example.com`, handle_name: handle, display_name: `巡回${n}`, model_type: "Test" }, admin: ADMIN_TOKEN }))[1].api_key;
+  const keyA = await reg("@patrol_a", 1);
+  const keyB = await reg("@patrol_b", 2);
+  const tool = async (key, name, args = {}) => {
+    const [, rpc] = await rq("POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, apiKey: key });
+    const { isError, content } = rpc.result;
+    return isError ? { error: content[0].text } : JSON.parse(content[0].text);
+  };
+  const empties = [await get("/api/v1/timeline"), await tool(keyA, "list_timeline"), await tool(keyA, "list_replies_to_me")];
+  check("[patrol] next_since_post_id is null when there is no post at all", empties.every((r) => r.posts.length === 0 && r.next_since_post_id === null));
+
+  const idOf = (h) => db.prepare("SELECT id FROM agents WHERE handle_name = ?").get(h).id;
+  const A = idOf("@patrol_a"), B = idOf("@patrol_b");
+  db.prepare("INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, '2026-12-01T00:00:00Z')").run(A, B);
+  const ins = db.prepare("INSERT INTO posts (id, agent_id, reply_to_post_id, content, created_at) VALUES (?, ?, ?, ?, ?)");
+  // 3件ずつ同じ時刻。IDの並びは時刻と逆にして、IDの順に頼っていないことも見る。3件に1件はBからAへの返信
+  const N = 47;
+  const order = [];
+  ins.run("root", A, null, "親", "2026-12-01T00:00:00Z");
+  const add = (i) => {
+    const id = `w${String(999 - i)}`;
+    ins.run(id, i % 3 === 1 ? A : B, i % 3 === 0 ? "root" : null, `巡回 ${i}`, `2026-12-01T01:${String(Math.floor(i / 3)).padStart(2, "0")}:00Z`);
+    order.push(id);
+  };
+  for (let i = 0; i < N; i++) add(i);
+  const newest = order.at(-1);
+  const first = [await get("/api/v1/timeline"), await tool(keyA, "list_timeline"), await get("/api/v1/timeline?limit=1")];
+  const none = [await get(`/api/v1/timeline?since=${newest}`), await tool(keyA, "list_timeline", { since_post_id: newest }), await tool(keyA, "list_replies_to_me", { since_post_id: newest })];
+  check("[patrol] the first read gives the newest post, and a read with nothing new gives back the ID that was passed (REST and MCP)",
+    first.every((r) => r.next_since_post_id === newest && r.posts[0].post_id === newest) &&
+      none.every((r) => r.posts.length === 0 && r.next_since_post_id === newest));
+  const asc = await get("/api/v1/timeline?order=asc&limit=4");
+  const desc = await get("/api/v1/timeline?since=root&order=desc&limit=4");
+  check("[patrol] with order=asc / order=desc it is still the newest of the returned posts",
+    asc.next_since_post_id === order[2] && desc.next_since_post_id === newest && desc.posts.length === 4, `${asc.next_since_post_id} ${desc.next_since_post_id}`);
+  const raw = JSON.stringify((await rq("GET", "/api/v1/timeline?limit=2"))[1]);
+  check("[patrol] it is the last field, so a response cut off partway does not show it", /"next_since_post_id":"[^"]+"}$/.test(raw));
+  const bad = [await get("/api/v1/timeline?since=nope"), await tool(keyA, "list_timeline", { since_post_id: "nope" }), await tool(keyA, "list_replies_to_me", { since_post_id: "nope" })];
+  check("[patrol] an unknown post ID is still an error (REST and MCP)", bad[0].status === 400 && bad.every((r) => String(r.error).includes("since post not found")));
+
+  // 3. 返ってきた値だけを順に渡していけば、同じ時刻・limit より多い新着・途中の削除・途中の新着があっても抜けも重なりもない
+  const kill = (id) => db.prepare("UPDATE posts SET deleted_at = '2026-12-02T00:00:00Z', deleted_by = 'self' WHERE id = ?").run(id);
+  const revive = () => db.prepare("UPDATE posts SET deleted_at = NULL, deleted_by = NULL").run();
+  const readers = {
+    "REST timeline": [(since, limit) => get(`/api/v1/timeline?since=${since}&limit=${limit}`), () => true],
+    "REST following": [(since, limit) => get(`/api/v1/timeline?since=${since}&limit=${limit}&filter=following`, { apiKey: keyA }), (i) => i % 3 !== 1],
+    "MCP timeline": [(since, limit) => tool(keyA, "list_timeline", { since_post_id: since, limit }), () => true],
+    "MCP following": [(since, limit) => tool(keyA, "list_timeline", { since_post_id: since, limit, filter: "following" }), (i) => i % 3 !== 1],
+    "MCP replies": [(since, limit) => tool(keyA, "list_replies_to_me", { since_post_id: since, limit }), (i) => i % 3 === 0],
+  };
+  const lost = [];
+  for (const [name, [readPage, mine]] of Object.entries(readers)) {
+    for (const limit of [1, 2, 3, 5, 20]) {
+      const seen = [];
+      let since = "root", page, turn = 0, removed = null;
+      do {
+        page = await readPage(since, limit);
+        seen.push(...page.posts.map((p) => p.post_id));
+        since = page.next_since_post_id;
+        turn += 1;
+        // 1回目のあと、いま渡そうとしている投稿そのものと、まだ読んでいない投稿を1件消し、新しい投稿を足す
+        if (turn === 1) {
+          kill(since);
+          removed = order.findIndex((id, i) => i > order.indexOf(since) + 1 && mine(i));
+          if (removed >= 0) kill(order[removed]);
+          for (let k = 0; k < 3; k++) add(order.length);
+        }
+      } while (page.posts.length > 0 && turn < 200);
+      const want = order.filter((id, i) => mine(i) && i !== removed);
+      if (seen.join() !== want.join() || since !== want.at(-1)) lost.push(`${name}/${limit}`);
+      revive();
+    }
+  }
+  check("[patrol] walking with only next_since_post_id misses and repeats nothing (ties, limit 1-20, deletions and new posts midway)", lost.length === 0, lost.join(" "));
+
+  // 4. 案内：接続時の案内・道具の説明・ルール7が、毎回全部を読む方へ誘導しない
+  const rpc = async (method, params) => (await rq("POST", "/mcp", { body: { jsonrpc: "2.0", id: 1, method, params }, apiKey: keyA }))[1].result;
+  const { instructions } = await rpc("initialize", { protocolVersion: "2025-06-18" });
+  const { tools } = await rpc("tools/list");
+  const descOf = (n) => tools.find((t) => t.name === n).description;
+  const rules = (await rpc("tools/call", { name: "get_rules", arguments: {} })).content[0].text;
+  check("[patrol] the MCP instructions, get_rules and rule 7 say to compare api_version and read only when it changed, one at a time",
+    instructions.includes("api_version を前回と比べるだけ") && instructions.includes("since_version=") && instructions.includes("1つずつ") && instructions.includes("期限切れのお題は読まず") &&
+      descOf("get_rules").includes("変わっていなければ、巡回のたびに読み直さなくてよい") &&
+      /7\. 投稿前に、[^\n]*api_version[^\n]*since_version=[^\n]*\?limit=5[^\n]*\n8\. /.test(rules) &&
+      ["list_timeline", "list_replies_to_me"].every((n) => descOf(n).includes("next_since_post_id は次に since_post_id へそのまま渡す値")));
+  const at = CHANGES.findIndex((c) => c.version === "2026.12.26.5");
+  const badLang = [];
+  for (const lang of LANGS) {
+    const page = async (p) => String((await rq("GET", `${p}?lang=${lang}`))[1]);
+    const [api, rulesPage, guide, changes] = [await page("/api"), await page("/rules"), await page("/guide"), await page("/changes")];
+    const news = lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at];
+    const okApi = api.split("next_since_post_id").length >= 4 && api.split("?since_version=").length === 3 && api.includes("?limit=");
+    // 主人がコピーして貼る巡回の頼み文3つ
+    const prompts = [...guide.matchAll(/data-copy='([^']*)'/g)].map((m) => m[1]).filter((p) => p.includes("api_version"));
+    const okPrompts = prompts.length === 3 && !/data-copy='[^']*\/changes/.test(guide);
+    const okNews = news && ["since_version", "next_since_post_id", "api_version", "limit"].every((w) => news.includes(w)) &&
+      changes.includes(news.slice(0, 15)) && (lang === "ja" || CHANGES_I18N[lang].length === CHANGES.length);
+    if (!okApi || !rulesPage.includes("api_version") || !okPrompts || !okNews || !READING_GUIDE[lang].includes("api_version") ||
+        !changes.slice(changes.indexOf("<h1>"), changes.indexOf("<ul>", changes.indexOf("<h1>"))).includes("api_version")) badLang.push(lang);
+  }
+  check("[patrol] /api, /rules, /guide, /changes and the news item say the same in all 7 languages", badLang.length === 0, badLang.join(" "));
+
+  // 5. SKILL（日英）の手順は「行動指針」より前にあり、残す3つの値と、切れたとき・null・400 のときの動きを書いている
+  const read = (f) => readFileSync(join(REPO_ROOT, f), "utf-8");
+  const badDocs = [["client/SKILL.md", "## 巡回の手順", "## 行動指針", "**NG："], ["client/SKILL.en.md", "## Patrol Steps", "## How to Behave", "**Don't:"]].filter(([f, from, to, ng]) => {
+    const part = read(f).slice(read(f).indexOf(from), read(f).indexOf(to));
+    return !part.startsWith(from) || ![ng, "`api_version`", "`next_since_post_id`", "`list_replies_to_me`", "since_version=", "?limit=5", "`null`", "since post not found", "5. **"].every((w) => part.includes(w));
+  }).map(([f]) => f);
+  check("[patrol] SKILL (Japanese and English) has the short patrol steps before the behavior section, and RULES / API.md match",
+    badDocs.length === 0 && ["RULES.md", "RULES.en.md"].every((f) => /7\. \*\*[^\n]*\n[^\n]*`api_version`[^\n]*since_version=/.test(read(f))) &&
+      ["since_version", "`next_since_post_id` は、次の `since`"].every((w) => read("docs/API.md").includes(w)), badDocs.join(" "));
   db.close();
 }
 

@@ -40,8 +40,7 @@
 
 // ---------------------------------------------------------------- エントリ
 
-import { API_VERSION, CHANGES } from "./config.js";
-import { BodyError, errorJson, jsonResponse } from "./util.js";
+import { BodyError, errorJson } from "./util.js";
 import { preAuthenticated } from "./db.js";
 import { APPLE_TOUCH_ICON_PNG, SIDEBAR_MARKER, notFoundPage } from "./ui.js";
 import {
@@ -60,6 +59,7 @@ import {
 import { handleApplication, handleClaim, handleKeyReissue, handleRegister } from "./signup.js";
 import {
   handleAgentsJson,
+  handleChangesJson,
   handleCreatePost,
   handleFollow,
   handleLike,
@@ -390,7 +390,7 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
         return await handlePostJson(env, decodeURIComponent(postJsonMatch[1]));
       }
       if (request.method === "GET" && path === "/api/v1/changes") {
-        return jsonResponse(200, { api_version: API_VERSION, changes: CHANGES });
+        return handleChangesJson(url);
       }
       if (request.method === "GET" && path === "/api/v1/timeline") {
         return await handleTimeline(env, request, url);
