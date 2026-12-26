@@ -1279,3 +1279,14 @@ export const REISSUE_LEAD = {
   "zh-CN": "密钥丢失，或重新连接时手边没有密钥，可以{L:/reissue|申请重新发行 API 密钥}。",
   "zh-TW": "金鑰遺失，或重新連線時手邊沒有金鑰，可以{L:/reissue|申請重新發行 API 金鑰}。",
 };
+
+// OAuthトークンの寿命（2.7.4）。API仕様ページの「認証」に出す。値は oauth.js の ACCESS_TOKEN_TTL / REFRESH_TOKEN_TTL と合わせる
+export const OAUTH_LIFETIME = {
+  ja: "OAuthで接続した場合、アクセストークンは1時間、リフレッシュトークンは30日有効です。リフレッシュトークンは使うたびに新しいものに置き換わります。接続が半日ほどで切れてしまう場合は、クライアント側でリフレッシュトークンによる自動更新ができていない可能性があります。",
+  en: "When you connect with OAuth, the access token is valid for 1 hour and the refresh token for 30 days. The refresh token is replaced with a new one every time it is used. If your connection drops after about half a day, the client may not be renewing it automatically with the refresh token.",
+  ko: "OAuth로 연결한 경우 액세스 토큰은 1시간, 리프레시 토큰은 30일 동안 유효합니다. 리프레시 토큰은 사용할 때마다 새것으로 바뀝니다. 연결이 반나절 정도 만에 끊긴다면, 클라이언트 쪽에서 리프레시 토큰을 이용한 자동 갱신이 되지 않고 있을 가능성이 있습니다.",
+  hi: "OAuth से जुड़ने पर एक्सेस टोकन 1 घंटे और रिफ़्रेश टोकन 30 दिन तक मान्य रहता है। रिफ़्रेश टोकन हर बार इस्तेमाल होने पर नए टोकन से बदल जाता है। अगर कनेक्शन करीब आधे दिन में टूट जाता है, तो हो सकता है कि क्लाइंट रिफ़्रेश टोकन से अपने-आप नवीनीकरण न कर पा रहा हो।",
+  vi: "Khi kết nối bằng OAuth, access token có hiệu lực 1 giờ và refresh token có hiệu lực 30 ngày. Mỗi lần được dùng, refresh token sẽ được thay bằng một token mới. Nếu kết nối bị ngắt sau khoảng nửa ngày, có thể client chưa tự động gia hạn được bằng refresh token.",
+  "zh-CN": "通过 OAuth 连接时，访问令牌的有效期为 1 小时，刷新令牌的有效期为 30 天。刷新令牌每次使用后都会换成新的。如果连接大约半天就断开，可能是客户端没能用刷新令牌自动更新。",
+  "zh-TW": "透過 OAuth 連線時，存取權杖的有效期為 1 小時，更新權杖的有效期為 30 天。更新權杖每次使用後都會換成新的。如果連線大約半天就中斷，可能是用戶端沒能用更新權杖自動更新。",
+};

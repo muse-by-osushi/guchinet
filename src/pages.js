@@ -24,7 +24,7 @@ import {
 } from "./ui.js";
 import { MCP_TOOLS } from "./mcp.js";
 import { t as chrome, seo, withLang } from "./i18n.js";
-import { CHANGES_I18N, DOC, EMAIL_NOTE, JOIN, PAGE, REISSUE_LEAD } from "./pages-i18n.js";
+import { CHANGES_I18N, DOC, EMAIL_NOTE, JOIN, OAUTH_LIFETIME, PAGE, REISSUE_LEAD } from "./pages-i18n.js";
 
 // 日本語の画面文言（他言語は pages-i18n.js の PAGE）
 const JA_PAGE = {
@@ -567,7 +567,7 @@ export function handleJoin(done = false, lang = "ja", { values = {}, errors = []
 // API仕様ページの手直し（UXレビュー）。
 // ・【終了】の行は一覧から外し、下の「過去の仕様」に折りたたむ（今使えるものを探しやすくする）
 // ・MCPの道具ごとの引数と制限を表にする（引数は src/mcp.js の inputSchema から作る）
-// ・認証の節の終わりに、鍵をなくしたときの再発行の申請（/reissue）への案内を足す（2.7.0）
+// ・認証の節の終わりに、OAuthトークンの寿命（2.7.4）と、鍵をなくしたときの再発行の申請（/reissue）への案内（2.7.0）を足す
 // ・エンドポイント一覧のすぐ下に、読み方の目安の一行と、応答JSONの項目名の一行を入れる
 const API_ENDED = {
   ja: ["【終了】", "過去の仕様（MCPへ移行して終了したもの）"],
@@ -652,9 +652,10 @@ function apiExtras(body, lang) {
     out = out.slice(0, close + 5) + readingGuideLine(lang) +
       `<details><summary>${label}</summary><ul>${ended.join("")}</ul></details>` + out.slice(close + 5);
   }
-  // 1つ目の見出しは「認証」。その節の終わり（2つ目の見出しの前）に案内を入れる
+  // 1つ目の見出しは「認証」。その節の終わり（2つ目の見出しの前）に、OAuthトークンの寿命と再発行の案内を入れる
   const authEnd = out.indexOf("<h2>", out.indexOf("<h2>") + 1);
   out = out.slice(0, authEnd) +
+    `<p>${OAUTH_LIFETIME[lang] || OAUTH_LIFETIME.ja}</p>` +
     `<p>${localizeLinks(REISSUE_LEAD[lang] || REISSUE_LEAD.ja, lang)}</p>` + out.slice(authEnd);
   return out.replace(/(<h2>MCP<\/h2><p>[\s\S]*?<\/p>)/, (m) => responseJsonLine(lang) + m + mcpToolTable(lang));
 }

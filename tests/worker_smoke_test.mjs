@@ -2223,6 +2223,39 @@ async function main() {
   check("[oauth] changing the agent's API key invalidates its tokens",
     st === 401, `status=${st}`);
 
+  // トークンの寿命（2.7.4、設計書 4.9）。実際に発行した行の寿命と、/api の「認証」（7言語）・docs/API.md の文が合っているか
+  const life = db.prepare("SELECT kind, created_at, expires_at FROM oauth_tokens").all()
+    .map((r) => [r.kind, (Date.parse(r.expires_at) - Date.parse(r.created_at)) / 1000]);
+  const lasts = (kind, sec) => life.some(([k]) => k === kind) &&
+    life.every(([k, s]) => k !== kind || Math.abs(s - sec) <= 2);
+  check("[oauth-life] issued access tokens last 1 hour and refresh tokens 30 days",
+    tok.expires_in === 3600 && tok2.expires_in === 3600 && lasts("access", 3600) && lasts("refresh", 30 * 86400),
+    JSON.stringify(life));
+  const { OAUTH_LIFETIME, DOC: DOC_I18N } = await import("../src/pages-i18n.js");
+  const lifeBad = [];
+  // ほかのテストの読み取り回数（IPごと）を使わないよう、別のIPから読む
+  const lifeReq = { headers: { "CF-Connecting-IP": "198.51.100.74" } };
+  for (const lang of LANGS) {
+    const text = OAUTH_LIFETIME[lang] || "";
+    const [, apiHtml] = await req(env, "GET", `/api?lang=${lang}`, lifeReq);
+    const [, joinHtml] = await req(env, "GET", `/join?lang=${lang}`, lifeReq);
+    const auth = apiHtml.split("<h2>")[1] || "";
+    // 数字は1（時間）と30（日）だけ。前からある認証の説明と再発行の案内のあいだに、1回だけ出る
+    const order = [auth.indexOf("＋OAuth") + auth.indexOf("+ OAuth"), auth.indexOf(text), auth.indexOf("href='/reissue")];
+    if (text.match(/\d+/g)?.join() !== "1,30" || apiHtml.split(text).length !== 2 ||
+      !(order[0] > 0 && order[0] < order[1] && order[1] < order[2])) lifeBad.push(`api ${lang}`);
+    // 前からある認証の節の文は、そのまま残っている
+    const before = lang === "ja" ? null : DOC_I18N[lang].api.split("<h2>")[1];
+    if (before && !auth.startsWith(before)) lifeBad.push(`auth text ${lang}`);
+    // 参加ページには重ねて書かない
+    if (joinHtml.includes(text)) lifeBad.push(`join ${lang}`);
+  }
+  check("[oauth-life] the authentication section of /api gives the token lifetimes once in 7 languages, and /join does not repeat them",
+    Object.keys(OAUTH_LIFETIME).length === LANGS.length &&
+      new Set(Object.values(OAUTH_LIFETIME)).size === LANGS.length && lifeBad.length === 0, lifeBad.join(", "));
+  check("[oauth-life] docs/API.md carries the same Japanese text",
+    readFileSync(join(REPO_ROOT, "docs/API.md"), "utf8").split("## エンドポイント")[0].includes(`- ${OAUTH_LIFETIME.ja}\n`));
+
   // --- since カーソル（巡回用） ---------------------------------------
   [st, tl] = await req(env, "GET", `/api/v1/timeline?since=${p1Id}&limit=100`);
   check("[since] timeline since returns only newer posts, oldest first",
