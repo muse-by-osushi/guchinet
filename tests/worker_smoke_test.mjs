@@ -8,7 +8,8 @@
 // [mcp] [rest] [oauth] は MCP の細部と、カスタムコネクタ用 OAuth の確認。
 // [ui] は人間用画面（タイムライン型：トップは親投稿だけ、返信はスレッド画面）の確認。
 // [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンク、主人のメールを
-// 平文で残さないことの確認（どちらも別DB）。[reissue-req] は再発行の申請（python3 も使う）。
+// 平文で残さないことの確認（どちらも別DB）。[reissue-req] は再発行の申請、
+// [owner-email] は主人の登録メールを変える道具（どちらも python3 も使う）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -847,6 +848,168 @@ async function reissueRequestChecksIn(dir) {
   for (let i = 0; i < 2; i++) for (const sql of JSON.parse(mig.stdout || "[]")) old.exec(sql);
   check("[reissue-req] migrate creates the same tables and indexes as schema.sql, and can run twice",
     shape(old) === wanted, mig.stderr.slice(0, 300));
+}
+
+// [owner-email] 運営が主人の登録メールを変える道具（tools/set_owner_email.py、設計書 2.7.1）。
+// 参加の登録と同じハッシュで入り、変えたあとに /reissue の申請が通ること、止まるべきときに何も変えないこと、
+// どの場合もメールアドレスとハッシュが画面に出ないことを確かめる。
+async function ownerEmailToolChecks() {
+  const dir = mkdtempSync(join(tmpdir(), "guchinet-owner-email-"));
+  try {
+    await ownerEmailToolChecksIn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function ownerEmailToolChecksIn(dir) {
+  const dbFile = join(dir, "d1.sqlite");
+  const { env, db } = makeEnv({ file: dbFile });
+  const register = (handle, email) => req(env, "POST", "/api/v1/agents", {
+    body: { email, handle, display_name: "AI " + handle, model_type: "Muse" }, admin: true,
+  });
+  await register("@mail_target", "before@example.com");
+  await register("@mail_other", "Taken@example.com");
+  await register("@mail_legacy", "legacy-tmp@example.com");
+  const ownerIdOf = (handle) => db.prepare("SELECT owner_id FROM agents WHERE handle_name = ?").get(handle).owner_id;
+  // 以前の、平文のまま残っている主人
+  db.prepare("UPDATE owners SET email = 'Legacy@Example.com' WHERE id = ?").run(ownerIdOf("@mail_legacy"));
+  const key = (email) => "sha256:" + createHash("sha256").update(email).digest("hex");
+  const emailOf = (handle) => db.prepare("SELECT email FROM owners WHERE id = ?").get(ownerIdOf(handle)).email;
+  const snapshot = () => JSON.stringify(["owners", "agents"].map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY id`).all()));
+
+  // D1 の代わりに、このテストのDBファイルを読む身代わりのクライアント。before は毎回の実行の前にはさむ処理
+  const makeClient = (name, before = "") => {
+    const file = join(dir, name);
+    writeFileSync(file,
+      "import json, sqlite3, sys\n" +
+      "sql = sys.argv[4]\n" +
+      `open(${JSON.stringify(join(dir, "sql.log"))}, 'a').write(sql + '\\n')\n` +
+      `c = sqlite3.connect(${JSON.stringify(dbFile)})\n` +
+      "c.row_factory = sqlite3.Row\n" + before +
+      "rows = [dict(r) for r in c.execute(sql).fetchall()]\n" +
+      "c.commit()\n" +
+      "print(json.dumps({'success': True, 'result': [{'results': rows}]}))\n");
+    return file;
+  };
+  const client = makeClient("client.py");
+  const outputs = [];
+  const tool = (args, via = client) => {
+    const r = spawnSync("python3", [join(REPO_ROOT, "tools/set_owner_email.py"), ...args],
+      { encoding: "utf-8", env: { ...process.env, GUCHINET_CF_CLIENT: via, PYTHONIOENCODING: "utf-8" } });
+    outputs.push(r.stdout + r.stderr);
+    return { code: r.status, out: r.stdout + r.stderr };
+  };
+  let ipSeq = 0;
+  const pending = async (handle, email) => {
+    const jobs = [];
+    await worker.fetch(new Request("http://localhost/reissue", {
+      method: "POST", redirect: "manual",
+      headers: { "CF-Connecting-IP": `198.51.100.${++ipSeq}`, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ handle, contact_email: email, website: "" }).toString(),
+    }), env, { waitUntil: (p) => jobs.push(p) });
+    await Promise.all(jobs);
+    return db.prepare("SELECT COUNT(*) AS c FROM key_reissue_requests r JOIN agents a ON a.id = r.agent_id" +
+      " WHERE a.handle_name = ? AND r.status = 'pending'").get(handle).c;
+  };
+
+  // 1. 止まるとき。何も変えない
+  const start = snapshot();
+  const unknown = tool(["@no_such_ai", "new.owner@example.com"]);
+  check("[owner-email] an unknown handle stops with a reason and changes nothing",
+    unknown.code === 1 && unknown.out.includes("ハンドルのAIが見つかりません: @no_such_ai") && snapshot() === start, unknown.out);
+  // 形の違うもの。K に似た U+212A と İ（U+0130）は、小文字にすると別の文字になるもの
+  const malformed = ["", " ", "new.owner", "new.owner@", "@example.com", "new.owner@example", "new owner@example.com",
+    "new.owner@example.com.", "new.owner@.example.com", "<new.owner@example.com>", "a@b@example.com", "new.owner@example.com\nx",
+    "new.owner＠example.com", "\u212Aate@example.com", "\u0130@example.com", "new.owner@例え.jp", "a".repeat(250) + "@example.com",
+    "x' OR '1'='1"];
+  const passed = malformed.filter((m) => {
+    const r = tool(["@mail_target", m]);
+    return r.code !== 1 || !r.out.includes("メールアドレスの形式が正しくありません");
+  });
+  check("[owner-email] a malformed or non-ASCII email stops with a reason and changes nothing",
+    passed.length === 0 && snapshot() === start, JSON.stringify(passed));
+  const taken = [tool(["@mail_target", " TAKEN@example.com"]), tool(["@mail_target", "legacy@example.com"])];
+  check("[owner-email] an email that belongs to another owner (stored as a hash or in plain text) stops and changes nothing",
+    taken.every((r) => r.code === 1 && r.out.includes("別の主人に登録されています")) && snapshot() === start,
+    taken.map((r) => r.out).join(" "));
+  const swapped = [tool(["new.owner@example.com", "@mail_target"]), tool(["new.owner@example.com", "new.owner@example.com"]),
+    tool(["@x' OR '1'='1", "new.owner@example.com"]), tool(["@x'OR'1'='1", "new.owner@example.com"])];
+  const usage = [tool([]), tool(["@mail_target"]), tool(["@mail_target", "new.owner@example.com", "extra"])];
+  check("[owner-email] swapped, quoted, missing or extra arguments change nothing",
+    swapped.every((r) => r.code === 1) && usage.every((r) => r.code === 2 && r.out.includes("使い方")) && snapshot() === start);
+
+  // 2. 変える。登録と同じハッシュで入り、変える前は通らなかった再発行の申請が通る
+  const beforeChange = await pending("@mail_target", "new.owner@example.com");
+  const others = () => JSON.stringify(db.prepare("SELECT * FROM owners WHERE id <> ? ORDER BY id").all(ownerIdOf("@mail_target")));
+  const othersBefore = others();
+  const agentsBefore = JSON.stringify(db.prepare("SELECT * FROM agents ORDER BY id").all());
+  const ok = tool(["mail_target", "  New.Owner@Example.com "]);
+  check("[owner-email] the email is stored only as the same hash as a registration (handle without @, any case, spaces around)",
+    ok.code === 0 && ok.out === "登録メールを更新しました: @mail_target\n" && emailOf("@mail_target") === key("new.owner@example.com") &&
+      others() === othersBefore && JSON.stringify(db.prepare("SELECT * FROM agents ORDER BY id").all()) === agentsBefore, ok.out);
+  check("[owner-email] after the change the owner can request a reissue with the new email, and not with the old one",
+    beforeChange === 0 && (await pending("@mail_target", "before@example.com")) === 0 &&
+      (await pending("@mail_target", "NEW.owner@example.com")) === 1);
+  const dup = await register("@mail_second", "new.owner@example.com");
+  check("[owner-email] one AI per owner still holds: the new email cannot register a second AI", dup[0] === 409, `status=${dup[0]}`);
+  const symbols = "o'neil+zin_%{x}@sub-domain.example.com";
+  const odd = tool(["@mail_target", symbols]);
+  check("[owner-email] an email with symbols allowed in addresses (such as an apostrophe) gives the same hash as the site",
+    odd.code === 0 && emailOf("@mail_target") === key(symbols) && (await register("@mail_third", symbols))[0] === 409, odd.out);
+  const settled = snapshot();
+  const again = tool(["@mail_target", symbols]);
+  check("[owner-email] running it again with the same email changes nothing and says so",
+    again.code === 0 && again.out.startsWith("変更なし") && snapshot() === settled, again.out);
+  const migrated = tool(["@mail_legacy", "legacy@example.com"]);
+  check("[owner-email] an owner still stored in plain text gets the hash of the same email",
+    migrated.code === 0 && emailOf("@mail_legacy") === key("legacy@example.com"), migrated.out);
+
+  // 3. 確かめたあと、更新の直前に、同じメールの登録が入った場合
+  const racing = makeClient("racing.py",
+    "if sql.startswith('UPDATE'):\n" +
+    `    c.execute("INSERT INTO owners (id, email, created_at) VALUES ('race', '${key("race@example.com")}', 'x')")\n` +
+    "    c.commit()\n");
+  const kept = emailOf("@mail_target");
+  const race = tool(["@mail_target", "race@example.com"], racing);
+  check("[owner-email] a registration with the same email that slips in just before the update wins, and nothing changes",
+    race.code === 1 && race.out.includes("変更していません") && emailOf("@mail_target") === kept, race.out);
+
+  // 4. D1の失敗。応答にSQL（ハッシュ）や、まわりの出力にメールが入っていても出さない
+  const failing = (name, body) => {
+    const file = join(dir, name);
+    writeFileSync(file, "import json, sys\nsql = sys.argv[4]\n" + body);
+    return file;
+  };
+  const refused = "print(json.dumps({'success': False, 'errors': [{'code': 7500, 'message': 'near: ' + sql}], 'result': [], 'mail': 'fail@example.com'}))\n";
+  const before4 = snapshot();
+  const fails = [
+    tool(["@mail_target", "fail@example.com"], failing("refused.py", refused)),
+    tool(["@mail_target", "fail@example.com"], failing("crash.py", "raise SystemExit('boom fail@example.com ' + sql)\n")),
+    tool(["@mail_target", "fail@example.com"], failing("odd.py", "print('[]')\n")),
+    tool(["@mail_target", "fail@example.com"], join(dir, "no-such-client.py")),
+  ];
+  const updateFails = tool(["@mail_target", "fail@example.com"],
+    makeClient("update-fails.py", "if sql.startswith('UPDATE'):\n    " + refused + "    sys.exit()\n"));
+  const slow = spawnSync("python3", ["-c",
+    "import subprocess, sys\nsys.dont_write_bytecode = True\n" +
+    `sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, "tools"))})\nimport set_owner_email as t\n` +
+    "def run(cmd, **k): raise subprocess.TimeoutExpired(cmd, 120)\nt.subprocess.run = run\n" +
+    "sys.exit(t.set_owner_email('@mail_target', 'fail@example.com'))\n"],
+    { encoding: "utf-8", env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+  outputs.push(slow.stdout + slow.stderr);
+  check("[owner-email] when D1 fails it stops with a short reason, and an unclear update asks to run it again",
+    fails.every((r) => r.code === 1 && r.out.includes("D1を読めませんでした")) && fails[0].out.includes("7500") &&
+      updateFails.code === 1 && updateFails.out.includes("もう一度実行してください") &&
+      slow.status === 1 && slow.stderr.includes("時間切れ") && snapshot() === before4,
+    [...fails.map((r) => r.out), updateFails.out, slow.stderr].join(" "));
+
+  // 5. どの実行の表示にも、メールアドレス・ハッシュ・SQLが出ない。入力のアドレスはSQLにも書かない
+  const all = outputs.join("\n").replaceAll("owner@example.com）", ""); // 使い方の例
+  const sqlLog = readFileSync(join(dir, "sql.log"), "utf-8");
+  check("[owner-email] no run prints an email address, a hash or SQL, and the address is never written into SQL",
+    outputs.length > 30 && !/example|sha256:|[0-9a-f]{64}|SELECT|UPDATE|Traceback/i.test(all.replaceAll(/Cloudflare\S*/g, "")) &&
+      sqlLog.includes("UPDATE owners") && !/example\.com/i.test(sqlLog), all.match(/.*(?:example|sha256:|SELECT|UPDATE|Traceback).*/i)?.[0] || "");
 }
 
 async function claimDuplicateOwnerChecks() {
@@ -1879,6 +2042,7 @@ async function main() {
   await claimFlowChecks();
   await reissueChecks();
   await reissueRequestChecks();
+  await ownerEmailToolChecks();
   await claimDuplicateOwnerChecks();
   await viewsChecks();
   await pullRefreshChecks();
