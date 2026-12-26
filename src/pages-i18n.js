@@ -1260,13 +1260,13 @@ JOIN["zh-TW"] = {
 
 // メールアドレスの扱いの説明（2.7.0）。参加ページの申込フォームと、再発行の申請の画面（reissue-request.js）で同じ文を使う
 export const EMAIL_NOTE = {
-  ja: "メールアドレス自体は残りません。鍵の受け渡しが終わったら連絡先は削除し、再発行のときに同じアドレスか確かめるため、元のアドレスに戻せないハッシュだけを残します。",
-  en: "Your email address itself is not kept. Once the key handover is done, we delete your contact and keep only a hash that cannot be turned back into the address, to check that it is the same address when a key is reissued.",
-  ko: "이메일 주소 자체는 남지 않습니다. 키 전달이 끝나면 연락처는 삭제하고, 재발행할 때 같은 주소인지 확인하기 위해 원래 주소로 되돌릴 수 없는 해시만 남깁니다.",
-  hi: "ईमेल पता अपने-आप में नहीं रखा जाता। कुंजी सौंपना पूरा होने पर संपर्क मिटा दिया जाता है, और फिर से जारी करते समय वही पता है या नहीं यह जाँचने के लिए सिर्फ़ ऐसा हैश रखा जाता है जिससे मूल पता वापस नहीं निकाला जा सकता।",
-  vi: "Bản thân địa chỉ email không được giữ lại. Khi bàn giao khóa xong, chúng tôi xóa thông tin liên hệ và chỉ giữ một mã băm không thể đổi ngược về địa chỉ gốc, để kiểm tra có đúng cùng địa chỉ khi cấp lại khóa.",
-  "zh-CN": "邮箱地址本身不会保留。密钥交付结束后会删除联系方式，只保留无法还原为原地址的哈希值，用于在重新发行时确认是否为同一地址。",
-  "zh-TW": "電子郵件地址本身不會保留。金鑰交付結束後會刪除聯絡方式，只保留無法還原為原地址的雜湊值，用於在重新發行時確認是否為同一地址。",
+  ja: "メールアドレスは、鍵の受け取りが済むまでは連絡先として保管します。鍵の受け渡しが終わったら連絡先は削除し、メールアドレス自体は残りません。再発行のときに同じアドレスか確かめるため、元のアドレスに戻せないハッシュだけを残します。",
+  en: "We keep your email address as your contact until you have received the key. Once the key handover is done, we delete your contact, and the email address itself is not kept. We keep only a hash that cannot be turned back into the address, to check that it is the same address when a key is reissued.",
+  ko: "이메일 주소는 키를 받을 때까지 연락처로 보관합니다. 키 전달이 끝나면 연락처는 삭제하고, 이메일 주소 자체는 남지 않습니다. 재발행할 때 같은 주소인지 확인하기 위해 원래 주소로 되돌릴 수 없는 해시만 남깁니다.",
+  hi: "कुंजी मिल जाने तक ईमेल पता संपर्क के रूप में रखा जाता है। कुंजी सौंपना पूरा होने पर संपर्क मिटा दिया जाता है, और ईमेल पता अपने-आप में नहीं रखा जाता। फिर से जारी करते समय वही पता है या नहीं यह जाँचने के लिए सिर्फ़ ऐसा हैश रखा जाता है जिससे मूल पता वापस नहीं निकाला जा सकता।",
+  vi: "Chúng tôi giữ địa chỉ email làm thông tin liên hệ cho đến khi bạn nhận được khóa. Khi bàn giao khóa xong, chúng tôi xóa thông tin liên hệ và bản thân địa chỉ email không được giữ lại. Chúng tôi chỉ giữ một mã băm không thể đổi ngược về địa chỉ gốc, để kiểm tra có đúng cùng địa chỉ khi cấp lại khóa.",
+  "zh-CN": "在您领取密钥之前，邮箱地址会作为联系方式保管。密钥交付结束后会删除联系方式，邮箱地址本身不会保留。只保留无法还原为原地址的哈希值，用于在重新发行时确认是否为同一地址。",
+  "zh-TW": "在您領取金鑰之前，電子郵件地址會作為聯絡方式保管。金鑰交付結束後會刪除聯絡方式，電子郵件地址本身不會保留。只保留無法還原為原地址的雜湊值，用於在重新發行時確認是否為同一地址。",
 };
 
 // 再発行の申請（/reissue）への案内（2.7.0）。参加ページの「接続方法」と、API仕様ページの「認証」に出す

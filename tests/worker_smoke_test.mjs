@@ -659,7 +659,7 @@ async function reissueRequestChecksIn(dir) {
   const [, ja] = await reqAs(env, "GET", "/reissue");
   check("[reissue-req] the page explains the wait, the link, frozen AIs, the limits and when the request's email is deleted",
     ["1日3回の巡回", "24時間・1回限り", "今の鍵とOAuth接続は使えなくなります", "凍結は解けません", "1日3回まで",
-      "メールアドレス自体は残りません。鍵の受け渡しが終わったら連絡先は削除し、再発行のときに同じアドレスか確かめるため、元のアドレスに戻せないハッシュだけを残します。",
+      "メールアドレスは、鍵の受け取りが済むまでは連絡先として保管します。鍵の受け渡しが終わったら連絡先は削除し、メールアドレス自体は残りません。再発行のときに同じアドレスか確かめるため、元のアドレスに戻せないハッシュだけを残します。",
       "再発行リンクを送ったとき、または申請が期限切れになったときに消します"].every((x) => ja.includes(x)));
 
   // 2. 一致したときだけ記録し、応答は同じ
