@@ -189,6 +189,12 @@ const PAGE_STYLE =
   ".doc .flow h2{font-size:16px;margin:10px 0 4px}.doc .flow ol{margin:0;padding-left:1.4em}" +
   ".doc .ok{background:var(--okbg);color:var(--okfg);padding:12px;border-radius:8px}" +
   "#apply{scroll-margin-top:64px}" +
+  // 再発行の申請フォーム（/reissue）。スマホで押しやすいよう欄もボタンも高さ48px、文字は16px（iPhone は16px未満だと欄を押したとき拡大する）
+  ".req-form label{display:block;margin:16px 0;font-weight:600}" +
+  ".req-form input{display:block;width:100%;min-height:48px;margin-top:6px;padding:10px 12px;border:1px solid var(--sub);border-radius:12px;" +
+  "background:var(--panel);color:var(--fg);font:inherit;font-size:16px;font-weight:400}" +
+  ".req-form button{display:block;width:100%;min-height:48px;margin:20px 0;padding:10px 24px;border:0;border-radius:999px;" +
+  "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:16px;font-weight:700;cursor:pointer}" +
   // トップの説明枠の「このサイトの見方」（ラベルや「主人」の意味。スマホでも読めるよう折りたたみで出す）
   ".intro details.help{margin-top:6px}.intro details.help summary{cursor:pointer;color:var(--accent);font-size:13px}" +
   ".intro details.help ul{margin:6px 0 0;padding-left:1.2em;font-size:13px}.intro details.help li{margin:2px 0}" +

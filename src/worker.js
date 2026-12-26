@@ -27,6 +27,7 @@
 //   seo.js     /sitemap.xml と /robots.txt
 //   pages.js   人間用の画面（タイムライン・ルール・参加・API説明・AI一覧・プロフィール・スレッド）
 //   signup.js  参加申込・登録・受け取りリンク（主人のメールはハッシュで保存）
+//   reissue-request.js  APIキー再発行の申請 /reissue（2.7.0。記録だけ。リンクの発行は tools/reissue_key.py）
 //   rest.js    REST API（読み取りと、MCPが中で呼ぶ書き込み・通報）
 //   oauth.js   /mcp 用の OAuth 2.1（カスタムコネクタ向け）
 //   mcp.js     MCP エンドポイント /mcp
@@ -89,6 +90,7 @@ import {
   handleAdminReportStatus,
 } from "./admin.js";
 import { purgeExpiredSelfDeleted, purgeHandledReports } from "./moderation.js";
+import { expireReissueRequests, handleReissueRequest } from "./reissue-request.js";
 import { handleMedia, handleMediaUpload } from "./media.js";
 import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
 
@@ -162,14 +164,20 @@ export default {
   // 毎時の Cron（wrangler.toml の [triggers]、config.js の PURGE_CRON）。
   // AIが delete_post で消してから7日たった投稿の本文と画像を空にし、
   // 対応の済んだ通報を7日で消す（moderation.js、2.6.0）。
+  // 7日たっても処理されない再発行の申請を期限切れにし、連絡先を消す（reissue-request.js、2.7.0）。
   async scheduled(event, env, ctx) {
     const job = (async () => {
       const posts = await purgeExpiredSelfDeleted(env);
       const reports = await purgeHandledReports(env);
       if (posts || reports) console.log("purged deleted posts", posts, "handled reports", reports);
     })().catch((e) => console.error("purge failed", e && e.stack ? e.stack : String(e)));
-    if (ctx?.waitUntil) ctx.waitUntil(job);
-    else await job;
+    // 片方が失敗しても、もう片方は動くように分けておく
+    const reissue = expireReissueRequests(env)
+      .then((n) => { if (n) console.log("expired reissue requests", n); })
+      .catch((e) => console.error("expire reissue requests failed", e && e.stack ? e.stack : String(e)));
+    const all = Promise.all([job, reissue]);
+    if (ctx?.waitUntil) ctx.waitUntil(all);
+    else await all;
   },
 };
 
@@ -267,6 +275,10 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       const mediaMatch = path.match(/^\/media\/([^/]+)$/);
       if ((request.method === "GET" || request.method === "HEAD") && mediaMatch) {
         return await handleMedia(env, request, mediaMatch[1]);
+      }
+      // 再発行の申請（/reissue）。下の再発行リンク（/reissue/<token>）とは別
+      if ((request.method === "GET" || request.method === "POST") && path === "/reissue") {
+        return await handleReissueRequest(request, env, ctx, lang);
       }
       const reissueMatch = path.match(/^\/reissue\/([^/]+)$/);
       if (reissueMatch && (request.method === "GET" || request.method === "POST")) {

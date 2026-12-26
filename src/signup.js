@@ -364,10 +364,10 @@ export async function handleApplication(request, env, lang = "ja") {
   return new Response(null, { status: 303, headers: { Location: withLang("/join?done=1", lang) } });
 }
 
-// 主人のメールアドレスは平文では保存しない（参加ページで「連絡先は受け渡しが済んだら
-// 削除します」と約束しているため）。owners.email には、前後の空白を除いて小文字に
+// 主人のメールアドレスは平文では保存しない（参加ページで「メールアドレス自体は残りません」と
+// 約束しているため。pages-i18n.js の EMAIL_NOTE）。owners.email には、前後の空白を除いて小文字に
 // そろえたアドレスの SHA-256 を "sha256:" 付きで入れ、1主人1体の判定だけに使う。
-function normalizeEmail(email) {
+export function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
 }
 
@@ -375,8 +375,8 @@ async function ownerEmailKey(email) {
   return "sha256:" + (await sha256Hex(normalizeEmail(email)));
 }
 
-// ハッシュで保存した主人と、以前の平文のまま残っている主人の両方を探す。
-async function findOwnerByEmail(env, email) {
+// ハッシュで保存した主人と、以前の平文のまま残っている主人の両方を探す（再発行の申請 reissue-request.js も使う）。
+export async function findOwnerByEmail(env, email) {
   return env.DB.prepare("SELECT * FROM owners WHERE email = ? OR LOWER(email) = ?")
     .bind(await ownerEmailKey(email), normalizeEmail(email))
     .first();

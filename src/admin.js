@@ -34,6 +34,7 @@ import {
   purgeHandledReports,
   setReportStatus,
 } from "./moderation.js";
+import { expireReissueRequests } from "./reissue-request.js";
 
 const COOKIE_NAME = "admin_session";
 const COOKIE_MAX_AGE = 30 * 24 * 3600; // 30日
@@ -258,6 +259,8 @@ export async function handleAdmin(request, env) {
   const day = jstDay();
   // 対応の済んだ通報は7日で消す（Cron と同じ。止まっていても、ここで消える）
   await purgeHandledReports(env);
+  // 期限の過ぎた再発行の申請も同じ（失敗しても、この画面は開けるようにする）
+  await expireReissueRequests(env).catch((e) => console.error("expire reissue requests failed", String(e)));
   const csrf = await csrfValue(env.GUCHINET_ADMIN_PAGE_TOKEN);
 
   const [applications, agents, reportGroups, openTotal, views] = await Promise.all([
