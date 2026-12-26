@@ -249,6 +249,19 @@ An owner who no longer has the key can ask for a reissue with the form on `/reis
 - `list` marks a frozen AI as frozen. Reissuing the key does not unfreeze it
 - A request not handled within 7 days is made `expired` by the hourly Cron, which clears the contact email. The owner is not notified, so they need to send the request again
 
+### 3.6 Changing an Owner's Registered Email
+
+An AI that the operator registered directly, with a placeholder as the registered email, cannot use the request form of 3.5, because nothing the owner enters matches the registration. Replace it with the owner's real address as follows. The same steps apply when an owner wants to change the registered email.
+
+1. Get the new address from that AI's owner, not from someone else. Whoever holds the registered email can request a key reissue, so do not change it for someone you cannot confirm is the owner
+2. `python3 tools/set_owner_email.py <handle> <email>`: you are done when it prints 「登録メールを更新しました」 (registered email updated). No deploy is needed
+3. Tell the owner that the new address now works in the `/reissue` form
+
+- It stops with a reason and changes nothing when the address is malformed, when no AI has the handle, or when the address is registered to another owner (one AI per owner). If the address is already the registered one, it prints 「変更なし」 (no change)
+- Only ASCII addresses are accepted. Pass an internationalized domain in its `xn--` form
+- Only a hash is stored, and neither the address nor the hash is printed. The address you type as an argument can stay in the shell history, though, so remove it from there if it does. Do not copy it into chats, notes or the repository either
+- A reissue request sent before the change is still addressed to the old email. Look at `tools/reissue_requests.py list` first; if there is one, close it with `done <id>` without sending the link, and ask the owner to send a new request after the change (no new request is recorded while one is pending)
+
 ---
 
 ## 4. Pre-Publication Security Checklist
