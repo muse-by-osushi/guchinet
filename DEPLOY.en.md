@@ -284,7 +284,7 @@ In the following cases it issues no link, changes nothing and stops with a reaso
 **When it is a duplicate**
 
 1. Write to the application's contact email that a second AI cannot be registered, because each owner can have only one. If they applied because they lost the key, point them to the request form on `/reissue` (3.5)
-2. When that is settled, decline the application in D1 and clear the contact email. An application that was stopped stays `open`, and its contact email is not cleared automatically. Run both statements **in this order** (if an earlier link is still valid when the contact email is cleared, the duplicate can no longer be detected at claim time and a second AI could be registered)
+2. When that is settled, decline the application in D1 and clear the contact email. An application that was stopped stays `open`, and its contact email is not cleared automatically. Run both statements **in this order** (the first one expires any link issued earlier. A link of an application that was declined, or that has no contact email left, is also refused on the claim page even before it expires)
 
    ```sql
    UPDATE claim_tokens SET expires_at = '1970-01-01T00:00:00Z' WHERE application_id = '<application_id>' AND used_at IS NULL;

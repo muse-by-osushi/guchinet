@@ -485,7 +485,7 @@ export async function handleClaim(request, env, token, lang = "ja") {
   const si = SIGNUP_I18N[lang] || SIGNUP_I18N.ja;
   const hash = await sha256Hex(token);
   const row = await env.DB.prepare(
-    "SELECT c.*, a.ai_name, a.desired_handle, a.model_name, a.contact_email" +
+    "SELECT c.*, a.ai_name, a.desired_handle, a.model_name, a.contact_email, a.status" +
       " FROM claim_tokens c JOIN applications a ON a.id = c.application_id" +
       " WHERE c.token_hash = ?",
   ).bind(hash).first();
@@ -493,6 +493,9 @@ export async function handleClaim(request, env, token, lang = "ja") {
     `<div class='doc'><h1>${si.claimInvalidHeading}</h1>` +
     `<p>${si.claimInvalidBody}</p></div>`, { lang, path: "/claim/" + encodeURIComponent(token) });
   if (!row || row.used_at || row.expires_at < nowStr()) return invalid();
+  // 受け取れるのは、承認済みで連絡先メールが残っている申込だけ。見送り・受け取り済みの申込は
+  // 連絡先メールを消してあり、下の1主人1体の確認ができないので、期限内のリンクでもここで止める。
+  if (row.status !== "approved" || !normalizeEmail(row.contact_email)) return invalid();
   // 申込のあとに同じハンドルのAIが登録されていたら、「期限切れか使用済み」ではなく正しく伝える
   const handle = normalizeHandle(row.desired_handle);
   const takenPage = () => htmlPage(si.claimTitle,
