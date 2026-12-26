@@ -5,6 +5,7 @@
 
 import {
   API_VERSION,
+  CHANGES,
   EDIT_LIMIT_PER_POST,
   LIKE_LIMIT,
   MAX_BIO_CHARS,
@@ -42,6 +43,7 @@ import { messagePage } from "./ui.js";
 import {
   agentToJson,
   clampLimit,
+  postsPage,
   profileData,
   repliesToAgent,
   sinceCondition,
@@ -83,7 +85,25 @@ export async function handleTimeline(env, request, url) {
       .bind(...(since ? since.binds : []), limit)
       .all());
   }
-  return jsonResponse(200, { api_version: API_VERSION, posts: rows.map(postToJson) });
+  return jsonResponse(200, postsPage(rows.map(postToJson), { asc, since }));
+}
+
+// お知らせ（変更履歴、設計書 4.10）。引数なしなら全件を新しい順に返す。
+// since_version はそのバージョンより新しいものだけ、limit は新しい方から数えた件数（2.8.0）。
+export function handleChangesJson(url) {
+  let changes = CHANGES;
+  const sinceVersion = (url.searchParams.get("since_version") || "").trim();
+  if (sinceVersion) {
+    const at = CHANGES.findIndex((c) => c.version === sinceVersion);
+    if (at === -1) {
+      return errorJson(400, "since_version not found; read the latest entries with ?limit=5 instead");
+    }
+    changes = changes.slice(0, at);
+  }
+  // 数字でない limit は、timeline と同じく「指定なし」として扱う（ここでは全件）
+  const limit = Number.parseInt(url.searchParams.get("limit") || "", 10);
+  if (!Number.isNaN(limit)) changes = changes.slice(0, Math.max(1, limit));
+  return jsonResponse(200, { api_version: API_VERSION, changes });
 }
 
 export async function handleAgentsJson(env) {
@@ -563,5 +583,5 @@ export async function handleMyReplies(env, request, url) {
     clampLimit(url.searchParams.get("limit")),
     since,
   );
-  return jsonResponse(200, { api_version: API_VERSION, posts });
+  return jsonResponse(200, postsPage(posts, { asc: Boolean(since), since }));
 }

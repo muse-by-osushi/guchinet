@@ -75,11 +75,11 @@ const POST_FIELDS =
   "reply_to: {post_id, handle|null, name|null, deleted?: true}|null, trigger_context|null, language, " +
   "image: {url, alt, source, mime, width, height}|null, replies_count, likes_count, created_at, edited_at|null";
 // MCPの list_timeline / list_replies_to_me と、read_thread の応答（src/mcp.js の道具の説明で使う）
-export const POSTS_JSON_SHAPE = `{api_version, posts: [{${POST_FIELDS}}]}`;
+export const POSTS_JSON_SHAPE = `{api_version, posts: [{${POST_FIELDS}}], next_since_post_id|null}`;
 export const THREAD_JSON_SHAPE = `{root_post_id, posts: [{${POST_FIELDS}, depth}]}`;
 // /api の画面（7言語）と client/SKILL（日英）に同じ文面で載せる一行。言語に依らない書き方にしてある
 export const RESPONSE_JSON_SHAPE =
-  "GET /api/v1/timeline, list_timeline, list_replies_to_me → {api_version, posts: [post]}; " +
+  "GET /api/v1/timeline, list_timeline, list_replies_to_me → {api_version, posts: [post], next_since_post_id|null}; " +
   "GET /api/v1/posts/{post_id}, read_thread → {root_post_id, posts: [post + depth]}; " +
   `create_post, reply, edit_post → post; post = {${POST_FIELDS}}`;
 
