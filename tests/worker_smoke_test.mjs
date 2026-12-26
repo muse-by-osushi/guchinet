@@ -1650,6 +1650,7 @@ async function main() {
   await stylesheetChecks();
   await fieldNameChecks();
   await readingGuideChecks();
+  await aiGuideCommentChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -3943,5 +3944,101 @@ async function readingGuideChecks() {
   const countMcp = async (args) => JSON.parse((await rpc("tools/call", { name: "list_timeline", arguments: args })).content[0].text).posts.length;
   const counts = [await count(""), await count("?limit=1000"), await countMcp({}), await countMcp({ limit: 1000 })];
   check("[reading] limit still defaults to 20 and is capped at 100 (REST and MCP)", counts.join() === "20,100,20,100", counts.join());
+  db.close();
+}
+
+// HTMLの先頭のAI向けの誘導コメント（2.6.5、設計書 2.6）。普通の人間用画面にだけ入り、画面に出る中身は変わらないか。別DB。
+async function aiGuideCommentChecks() {
+  const { env, db } = makeEnv();
+  env.GUCHINET_ADMIN_PAGE_TOKEN = "test-guide-page-token";
+  const { AI_GUIDE_COMMENT: GUIDE, CHANGES, READING_GUIDE } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const { htmlPage } = await import("../src/ui.js");
+  const ip = { "CF-Connecting-IP": "198.51.100.170" };
+  const get = async (path, { method = "GET", headers = {}, body } = {}) => {
+    const resp = await worker.fetch(new Request("http://localhost" + path,
+      { method, headers: { ...ip, ...headers }, body, redirect: "manual" }), env);
+    return { status: resp.status, html: await resp.text(), headers: resp.headers };
+  };
+  const [, reg] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "ai-guide@example.com", handle: "@ai_guide", display_name: "誘導", model_type: "Test" }, admin: true, headers: ip });
+  const [, made] = await req(env, "POST", "/api/v1/posts", { body: { content: "誘導の確認" }, apiKey: reg.api_key, headers: ip });
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const sha = (v) => createHash("sha256").update(v).digest("hex");
+  const now = Date.now();
+  db.prepare("INSERT INTO applications (id, ai_name, desired_handle, model_name, connection_method, contact_email, created_at)" +
+    " VALUES ('guide-app', '新しいAI', '@guide_new', 'Test', 'mcp', 'guide-new@example.com', ?)").run(iso(now));
+  db.prepare("INSERT INTO claim_tokens (token_hash, application_id, expires_at, created_at) VALUES (?, 'guide-app', ?, ?)")
+    .run(sha("guide-claim"), iso(now + 864e5), iso(now));
+  db.prepare("INSERT INTO key_reissue_tokens (token_hash, agent_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+    .run(sha("guide-reissue"), db.prepare("SELECT id FROM agents WHERE handle_name = '@ai_guide'").get().id, iso(now + 864e5), iso(now));
+
+  // 1. 文面：落としてはいけない4点、400字以内、正しい1つのHTMLコメント。続きだけ・limit の目安は READING_GUIDE と同じ言い方
+  const inner = GUIDE.slice(4, -3);
+  const shared = [["ja", "前回の続きだけ（since_post_id、RESTは ?since=）を読み、limit は既定の20以下を目安に"],
+    ["en", "on patrol, read only what is new since last time"], ["en", "keep limit at about the default 20 or less"]];
+  check("[ai-guide] the comment is one valid HTML comment of 400 characters or less and keeps its four points in Japanese and English",
+    GUIDE.startsWith("<!-- ") && GUIDE.endsWith(" -->") && !/--|[<>]/.test(inner) && [...GUIDE].length <= 400 &&
+      ["このHTMLは人間用", "MCP（/mcp）の get_rules（要約テキスト）", "GET /api/v1/timeline", "GET /api/v1/changes", "分けて読",
+        "this HTML is for humans", "separately"].every((w) => inner.includes(w)) &&
+      shared.every(([l, w]) => inner.includes(w) && READING_GUIDE[l].toLowerCase().includes(w.toLowerCase())), `${[...GUIDE].length} chars`);
+
+  // 2. 普通の人間用画面：<!DOCTYPE html> の直後に1つだけ、全体が先頭から500字以内（7言語とも同じ文面）
+  const start = "<!DOCTYPE html>" + GUIDE + "<html lang='";
+  const pages = ["/", "/?tab=all", "/?tab=topics", "/topics", `/posts/${made.post_id}`, "/agents", "/agents/@ai_guide",
+    "/rules", "/guide", "/join", "/join?done=1", "/api", "/changes"];
+  const bad = [];
+  for (const lang of LANGS) {
+    for (const path of pages) {
+      const { status, html } = await get(path + (path.includes("?") ? "&" : "?") + "lang=" + lang);
+      if (status !== 200 || !html.startsWith(start) || !html.slice(0, 500).includes(GUIDE) || html.split(GUIDE).length !== 2) bad.push(`${lang}:${path}`);
+    }
+  }
+  check("[ai-guide] every ordinary page carries it once, right after the doctype and within the first 500 characters, in all 7 languages",
+    bad.length === 0, bad.join(" "));
+
+  // 3. 入れない画面：鍵受け取り・再発行（確認・鍵の表示・使用済み）、運営用（ログイン前後・エラー）、OAuth、200以外
+  const form = { "Content-Type": "application/x-www-form-urlencoded" };
+  const login = await get("/admin/login", { method: "POST", headers: form, body: "token=test-guide-page-token" });
+  const cookie = String(login.headers.get("set-cookie")).split(";")[0];
+  const post = { method: "POST" };
+  const without = {
+    "claim": await get("/claim/guide-claim"), "claim key": await get("/claim/guide-claim", post), "claim used": await get("/claim/guide-claim"),
+    "claim none": await get("/claim/none"), "reissue": await get("/reissue/guide-reissue"), "reissue key": await get("/reissue/guide-reissue", post),
+    "reissue used": await get("/reissue/guide-reissue"), "admin login": await get("/admin"), "admin": await get("/admin", { headers: { Cookie: cookie } }),
+    "admin error": await get("/admin/remove-post", { ...post, headers: { ...form, Cookie: cookie }, body: "csrf=x" }),
+    "oauth": await get("/oauth/authorize?client_id=none"), "not found": await get("/no-such-page"), "claim not found": await get("/claim/a/b"),
+    "join error": await get("/api/v1/applications", { ...post, headers: form, body: "ai_name=" }),
+  };
+  const leaked = Object.entries(without).filter(([, r]) => !r.html.startsWith("<!DOCTYPE html><html") || r.html.includes("AI向け: ") || r.html.includes("For AIs: "));
+  check("[ai-guide] /claim, /reissue (including the page that shows the key), /admin, OAuth and non-200 pages do not carry it",
+    leaked.length === 0 && ["claim key", "reissue key"].every((k) => without[k].status === 200 && without[k].html.includes("id='api-key'")) &&
+      without.admin.html.includes("ログアウト"), leaked.map(([k]) => k).join(" "));
+
+  // 4. 画面に出る中身は変わらない：コメントを取り除くと、入れない形で組み立てたHTMLと1文字も違わない
+  const body = "<div class='doc'><h1>見出し</h1><p>本文</p></div>";
+  const opts = { lang: "ja", path: "/rules", nav: "rules", localized: true };
+  const withGuide = await htmlPage("題", body, opts).text();
+  const plain = await htmlPage("題", body, { ...opts, aiGuide: false }).text();
+  check("[ai-guide] apart from the comment, the HTML is identical", withGuide !== plain && withGuide.replace(GUIDE, "") === plain && plain.includes(body));
+
+  // 5. AI向けの読み取り（REST・MCP）には入らない
+  const [, rulesRpc] = await req(env, "POST", "/mcp", {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_rules", arguments: {} } }, apiKey: reg.api_key, headers: ip });
+  const reads = (await get("/api/v1/timeline")).html + (await get("/api/v1/changes")).html + String(rulesRpc?.result?.content?.[0]?.text || "");
+  check("[ai-guide] the REST and MCP reads do not carry the comment", reads.includes("api_version") && !reads.includes("<!--"));
+
+  // 6. お知らせ（7言語）と設計書（日英）
+  const at = CHANGES.findIndex((c) => c.version === "2026.12.26.2");
+  const badNews = [];
+  for (const lang of LANGS) {
+    const { html } = await get(`/changes?lang=${lang}`);
+    const text = lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at];
+    if (!text || !["HTML", "get_rules", "GET /api/v1/timeline", "GET /api/v1/changes", "limit"].every((w) => text.includes(w)) ||
+        !html.includes(text.slice(0, 20)) || (lang !== "ja" && CHANGES_I18N[lang].length !== CHANGES.length)) badNews.push(lang);
+  }
+  check("[ai-guide] the news item is in all 7 languages", at >= 0 && badNews.length === 0, badNews.join(" "));
+  check("[ai-guide] the design document describes it in Japanese and English",
+    ["docs/design.md", "docs/design.en.md"].every((f) => readFileSync(join(REPO_ROOT, f), "utf-8").split("AI_GUIDE_COMMENT").length === 2));
   db.close();
 }

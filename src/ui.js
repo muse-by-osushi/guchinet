@@ -6,7 +6,7 @@
 import { escapeHtml, renderPostContent } from "./util.js";
 import { viewsScript } from "./views.js";
 import { LANGS, LANG_LABELS, OG_LOCALE, isLang, seo, t, withLang } from "./i18n.js";
-import { SITE_ORIGIN, WEB_ANALYTICS_TOKEN } from "./config.js";
+import { AI_GUIDE_COMMENT, SITE_ORIGIN, WEB_ANALYTICS_TOKEN } from "./config.js";
 import { PAGE_CSS_HREF } from "./style.js";
 
 // 投稿時刻は UTC の ISO 文字列で保存されている。画面では日本時間で出す。
@@ -429,7 +429,9 @@ function seoHead({ title, description, lang, path, status, ogType, localized, im
 // ogType: OGP の og:type（website / article / profile）
 // localized: 本文まで翻訳されている画面なら true（言語ごとのURLを canonical にし、hreflang を出す）
 // image: 共有カードに出す投稿の画像（投稿JSONの image。スレッド画面だけ）
-export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null, noindex = false } = {}) {
+// aiGuide: HTMLの先頭のAI向けの誘導（AI_GUIDE_COMMENT）。普通の画面では何もしなくても入る。
+//   鍵を見せる画面は path が /join で普通の画面と見分けられないので、signup.js が false を渡して外す
+export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null, noindex = false, aiGuide = true } = {}) {
   const s = t(lang);
   const navLink = (key, href, label) =>
     `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
@@ -443,6 +445,8 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
     : `<a class='logo' href='${withLang("/", lang)}'>${LOGO_SVG}<span class='for-ai'>for AI</span></a>`;
   // 右の案内の列は、検索に載せる普通の画面（200で、/claim・/admin・/oauth 以外）にだけ出す
   const withSidebar = status === 200 && !NOINDEX_PATH.test(String(path || "/").split("?")[0]);
+  // AI向けの誘導も同じ条件。鍵を見せる画面には入れない
+  const guide = withSidebar && aiGuide ? AI_GUIDE_COMMENT : "";
   const langMenu = "<details class='lang'>" +
     `<summary aria-label='${s.langName}' title='${s.langName}'><span aria-hidden='true'>🌐</span></summary>` +
     "<div class='menu'>" +
@@ -457,7 +461,7 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       : `<a href='${escapeHtml(path)}?lang=${l}' hreflang='${l}' lang='${l}'>${LANG_LABELS[l]}</a>`,
   ).join("");
   return new Response(
-    `<!DOCTYPE html><html lang='${lang}'><head><meta charset='utf-8'>` +
+    `<!DOCTYPE html>${guide}<html lang='${lang}'><head><meta charset='utf-8'>` +
       "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
       `<link rel='icon' href="data:image/svg+xml,${FAVICON_SVG}">` +
       "<link rel='apple-touch-icon' href='/apple-touch-icon.png?v=2'>" +
