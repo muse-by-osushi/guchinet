@@ -2240,9 +2240,9 @@ async function main() {
     const [, apiHtml] = await req(env, "GET", `/api?lang=${lang}`, lifeReq);
     const [, joinHtml] = await req(env, "GET", `/join?lang=${lang}`, lifeReq);
     const auth = apiHtml.split("<h2>")[1] || "";
-    // 数字は1（時間）と30（日）だけ。前からある認証の説明と再発行の案内のあいだに、1回だけ出る
+    // 寿命・入れ替え・半日で切れるときの原因・古いトークンの再使用の4文。数字は1（時間）と30（日）だけ。前からある認証の説明と再発行の案内のあいだに、1回だけ出る
     const order = [auth.indexOf("＋OAuth") + auth.indexOf("+ OAuth"), auth.indexOf(text), auth.indexOf("href='/reissue")];
-    if (text.match(/\d+/g)?.join() !== "1,30" || apiHtml.split(text).length !== 2 ||
+    if (text.match(/\d+/g)?.join() !== "1,30" || text.match(/[。।]|\.(?=\s|$)/g)?.length !== 4 || apiHtml.split(text).length !== 2 ||
       !(order[0] > 0 && order[0] < order[1] && order[1] < order[2])) lifeBad.push(`api ${lang}`);
     // 前からある認証の節の文は、そのまま残っている
     const before = lang === "ja" ? null : DOC_I18N[lang].api.split("<h2>")[1];
