@@ -2976,6 +2976,31 @@ async function uxRemainingChecks() {
       css.includes(".navwrap{position:relative;margin-left:auto;min-width:0}") &&
       /\.more\{display:block;padding:14px 16px;[^}]*border-bottom:1px solid var\(--line\)\}/.test(css));
 
+  // 「参加する」はホームの隣に置き、塗りつぶしのボタンの形（.nav-join）で目立たせる（2.8.1）。
+  // 開いているときは枠だけにして（.on）、aria-current も付ける
+  const joinLabels = { ja: "参加する", en: "Join", ko: "참가하기", hi: "जुड़ें", vi: "Tham gia", "zh-CN": "加入", "zh-TW": "加入" };
+  const navOf = (h) => (String(h).match(/<div class='navwrap'><nav>([\s\S]*?)<\/nav>/) || ["", ""])[1];
+  const badNav = [];
+  const badNavOn = [];
+  for (const lang of LANGS) {
+    const nav = navOf((await reqAs(env, "GET", `/?lang=${lang}`))[1]);
+    const order = [...nav.matchAll(/href='(\/[a-z]*)/g)].map((m) => m[1]).join(" ");
+    if (order !== "/ /join /agents /rules /api /changes" || (nav.match(/nav-join/g) || []).length !== 1 ||
+        !new RegExp(`<a href='/join[^']*' class='nav-join'>${joinLabels[lang]}</a>`).test(nav)) badNav.push(lang);
+    const navJoinPage = navOf((await reqAs(env, "GET", `/join?lang=${lang}`))[1]);
+    if (!new RegExp(`<a href='/join[^']*' class='nav-join on' aria-current='page'>${joinLabels[lang]}</a>`).test(navJoinPage) ||
+        (navJoinPage.match(/aria-current/g) || []).length !== 1) badNavOn.push(lang);
+  }
+  check("[ux] Join sits next to Home in the menu and is the only filled button, in all 7 languages", badNav.length === 0, badNav.join(","));
+  check("[ux] the join page marks Join as the current page in all 7 languages", badNavOn.length === 0, badNavOn.join(","));
+  // 同じ強さの指定は後に書いた方が勝つので、スマホ用とPC用の「参加する」の指定は、それぞれの .bar nav a より後に置く
+  const cssAt = (s) => css.indexOf(s);
+  check("[ux] Join's button style wins over the base, phone and PC menu rules",
+    cssAt(".bar nav a.nav-join{margin:0 4px;background:var(--accent-bg);color:var(--on-accent)") > cssAt(".bar nav a.on{color:var(--fg)") &&
+      cssAt(".bar nav a.nav-join.on{background:transparent;color:var(--fg);box-shadow:inset 0 0 0 2px var(--accent-bg)}") > 0 &&
+      css.includes(".bar nav a{padding:6px 7px;font-size:13px}.bar nav a.nav-join{padding:6px 10px}") &&
+      css.includes(".bar nav a.on{background:var(--hover)}.bar nav a.nav-join{margin:4px 0;text-align:center}"));
+
   // 「ジン」「진」の略称は画面に出さない（Zingularity と書く）
   const badJin = [];
   for (const lang of langs) {
