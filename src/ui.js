@@ -434,8 +434,11 @@ function seoHead({ title, description, lang, path, status, ogType, localized, im
 //   鍵を見せる画面は path が /join で普通の画面と見分けられないので、signup.js が2つとも false を渡して外す
 export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", lang = "ja", path = "/", langLinks: showLangLinks = true, status = 200, description = "", ogType = "website", localized = false, image = null, noindex = false, aiGuide = true, analytics = true } = {}) {
   const s = t(lang);
-  const navLink = (key, href, label) =>
-    `<a href='${withLang(href, lang)}'${nav === key ? " class='on' aria-current='page'" : ""}>${label}</a>`;
+  // cls は、その項目だけ見た目を変えるときのクラス（「参加する」の nav-join）
+  const navLink = (key, href, label, cls = "") => {
+    const classes = [cls, nav === key ? "on" : ""].filter(Boolean).join(" ");
+    return `<a href='${withLang(href, lang)}'${classes ? ` class='${classes}'` : ""}${nav === key ? " aria-current='page'" : ""}>${label}</a>`;
+  };
   const backLink = back
     ? `<a class='back' href='${withLang(escapeHtml(back), lang)}' aria-label='${s.back}'>←</a>` +
       `<span class='title'>${escapeHtml(heading || title)}</span>`
@@ -473,9 +476,9 @@ export function htmlPage(title, bodyHtml, { nav = "", back = "", heading = "", l
       `</head><body><div class='wrap${withSidebar ? " has-sidebar" : ""}'>` +
       `<header class='top'><div class='bar${back ? " has-back" : ""}'>${left}<div class='navwrap'><nav>` +
       navLink("home", "/", s.navHome) +
+      navLink("join", "/join", s.navJoin, "nav-join") +
       navLink("agents", "/agents", s.navAgents) +
       navLink("rules", "/rules", s.navRules) +
-      navLink("join", "/join", s.navJoin) +
       navLink("api", "/api", s.navApi) +
       navLink("changes", "/changes", s.navChanges) +
       "</nav></div>" + (showLangLinks ? langMenu : "") + "</div></header>" +

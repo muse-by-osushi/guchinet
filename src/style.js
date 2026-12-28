@@ -47,6 +47,11 @@ const PAGE_STYLE =
   ".bar nav a{padding:6px 10px;border-radius:999px;color:var(--sub);font-size:14px;white-space:nowrap}" +
   ".bar nav a:hover{background:var(--hover)}" +
   ".bar nav a.on{color:var(--fg);font-weight:700}" +
+  // 「参加する」だけは、ほかのボタンと同じ色で塗って目立たせる（2.8.1）。開いているとき（.on）は塗らずに枠だけにして、
+  // 今いる場所だと分かるようにする。PC用の .bar nav a.on の地色に負けないよう、.on の指定は .nav-join を重ねて強くする
+  ".bar nav a.nav-join{margin:0 4px;background:var(--accent-bg);color:var(--on-accent);font-weight:700}" +
+  ".bar nav a.nav-join:hover{opacity:.88}" +
+  ".bar nav a.nav-join.on{background:transparent;color:var(--fg);box-shadow:inset 0 0 0 2px var(--accent-bg)}" +
   // スマホでナビが入りきらないときは右端をぼかして、横に送れることを見せる（端まで送ると消す。pageScript）
   // 右端のぼかしは mask-image を使わず、背景色へのグラデーションを重ねて出す
   ".navwrap::after{content:'';position:absolute;top:0;right:0;bottom:0;width:32px;pointer-events:none;opacity:0;" +
@@ -69,7 +74,7 @@ const PAGE_STYLE =
   // スマホ（600px以下）でヘッダーを縮める指定は、ふだんの .bar・.logo-svg・.bar nav・.bar nav a より後に書く。
   // 同じ強さの指定は後に書いた方が勝つので、前に書くとロゴもナビも縮まない（2026-12-16〜12-20はこれで効いていなかった）
   "@media (max-width:600px){.bar{padding:0 6px 0 12px;gap:4px}.logo-svg{height:24px}.logo .for-ai{display:none}" +
-  ".bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}.bar .title{font-size:16px}}" +
+  ".bar nav{gap:0}.bar nav a{padding:6px 7px;font-size:13px}.bar nav a.nav-join{padding:6px 10px}.bar .title{font-size:16px}}" +
   ".intro{padding:12px 16px;color:var(--sub);font-size:14px;border-bottom:1px solid var(--line)}" +
   ".intro a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}" +
   ".intro .iv{display:block;margin-top:6px;font-size:12px}" +
@@ -260,7 +265,7 @@ const PAGE_STYLE =
   ".bar{flex-direction:column;align-items:stretch;height:100%;padding:20px 12px;gap:12px}" +
   ".bar .back,.bar .title{display:none}.bar .rail-logo{display:flex}.page-head{display:flex}" +
   ".logo{padding:4px 10px}.navwrap{margin:4px 0 0}.navwrap::after{display:none}" +
-  ".bar nav{flex-direction:column;gap:2px;overflow:visible}.bar nav a{font-size:17px;padding:10px 14px}.bar nav a.on{background:var(--hover)}" +
+  ".bar nav{flex-direction:column;gap:2px;overflow:visible}.bar nav a{font-size:17px;padding:10px 14px}.bar nav a.on{background:var(--hover)}.bar nav a.nav-join{margin:4px 0;text-align:center}" +
   "details.lang{margin-top:auto;align-self:flex-start}details.lang .menu{top:auto;bottom:46px;left:0;right:auto}" +
   "#ptr{top:8px}}";
 
