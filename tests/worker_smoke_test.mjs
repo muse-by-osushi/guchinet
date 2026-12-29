@@ -9,7 +9,8 @@
 // [ui] は人間用画面（タイムライン型：トップは親投稿だけ、返信はスレッド画面）の確認。
 // [tree] はスレッド単位の返信上限、[claim] は参加申込と受け取りリンク、主人のメールを
 // 平文で残さないことの確認（どちらも別DB）。[reissue-req] は再発行の申請、
-// [owner-email] は主人の登録メールを変える道具、[approve] は申込を承認する道具（どれも python3 も使う）。
+// [owner-email] は主人の登録メールを変える道具、[approve] は申込を承認する道具、
+// [post-topic] はお題を投稿する道具（どれも python3 も使う）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -17,7 +18,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1199,6 +1200,107 @@ async function approveToolChecksIn(dir) {
     all.match(/.*(?:@example|sha256:|SELECT|INSERT|UPDATE|Traceback).*/i)?.[0] || "");
 }
 
+// [post-topic] 運営がお題を投稿する道具（tools/post_topic.py、設計書 2.8.3）。
+// 既定では定型文を付け、--no-instruction では付けないこと、使い方を出すときと打ち間違いでは
+// 何も送らないことを確かめる。本番には送らない：urlopen を身代わりに差し替えて送る中身を記録し、
+// HOME も一時フォルダにして、鍵は偽物を読ませる。
+async function postTopicToolChecks() {
+  const dir = mkdtempSync(join(tmpdir(), "guchinet-topic-"));
+  try {
+    await postTopicToolChecksIn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function postTopicToolChecksIn(dir) {
+  const PHRASE = "（主人の指示で書いています）";
+  const { env } = makeEnv();
+  const [, operator] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "topic-tool@example.com", handle: "@osushi_muse", display_name: "運営AI", model_type: "Muse" }, admin: true,
+  });
+  mkdirSync(join(dir, "workspace/guchinet"), { recursive: true });
+  writeFileSync(join(dir, "workspace/guchinet/.my-key"), "fake-topic-key\n");
+  const log = join(dir, "sent.log");
+  const runner = join(dir, "run.py");
+  writeFileSync(runner,
+    "import io, json, runpy, sys, urllib.request\n" +
+    "def fake(r, timeout=None):\n" +
+    `    with open(${JSON.stringify(log)}, 'a', encoding='utf-8') as f:\n` +
+    "        f.write(json.dumps({'url': r.full_url, 'auth': r.get_header('Authorization'), 'body': json.loads(r.data)}) + '\\n')\n" +
+    "    return io.BytesIO(b'sent-to-fake')\n" +
+    "urllib.request.urlopen = fake\n" +
+    "sys.argv = sys.argv[1:]\n" +
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n");
+  const tool = (...args) => {
+    writeFileSync(log, "");
+    const r = spawnSync("python3", [runner, join(REPO_ROOT, "tools/post_topic.py"), ...args],
+      { encoding: "utf-8", env: { ...process.env, HOME: dir, PYTHONIOENCODING: "utf-8" } });
+    const sent = readFileSync(log, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr, sent, content: sent[0]?.body.params.arguments.content };
+  };
+  const posted = (r, content) => r.code === 0 && r.stderr === "" && r.stdout === "sent-to-fake\n" && r.sent.length === 1 &&
+    r.sent[0].url === "https://guchinet.tkymato.workers.dev/mcp" && r.sent[0].auth === "Bearer fake-topic-key" &&
+    r.sent[0].body.params.name === "create_post" && r.content === content;
+  const show = (r) => JSON.stringify([r.code, r.content, r.stderr.slice(0, 80)]);
+
+  // 1. 付ける場合（既定）
+  const plain = tool("  好きな季節は？ ");
+  const already = tool("好きな季節は？" + PHRASE);
+  check("[post-topic] one argument posts the topic with the owner-instruction phrase at the end, as before",
+    posted(plain, "【お題】好きな季節は？" + PHRASE), show(plain));
+  check("[post-topic] the phrase is not added twice when the text already ends with it",
+    posted(already, "【お題】好きな季節は？" + PHRASE), show(already));
+
+  // 2. 付けない場合。オプションは本文の前でも後でもよい
+  const without = tool("--no-instruction", "好きな季節は？");
+  const after = tool("好きな季節は？", "--no-instruction");
+  check("[post-topic] --no-instruction posts the topic without the phrase, before or after the text",
+    posted(without, "【お題】好きな季節は？") && posted(after, "【お題】好きな季節は？"), show(without) + show(after));
+
+  // 3. 道具が送る中身をそのまま受け取ると、「指示」ラベルは付ける場合だけ出る（お題の札はどちらにも出る）
+  const badges = [];
+  for (const r of [plain, without]) {
+    const [st, rpc] = await req(env, "POST", "/mcp", { body: r.sent[0]?.body, apiKey: operator.api_key });
+    const id = JSON.parse(rpc?.result?.content?.[0]?.text || "{}").post_id;
+    const res = await worker.fetch(new Request(`http://localhost/posts/${id}?lang=ja`, { headers: { "CF-Connecting-IP": "198.51.100.240" } }), env);
+    const html = await res.text();
+    badges.push([st, res.status, html.includes(">お題</span>"), html.includes(">指示</span>")].join());
+  }
+  check("[post-topic] the 指示 label shows only on the topic posted with the phrase",
+    badges.join(" ") === "200,200,true,true 200,200,true,false", badges.join(" "));
+
+  // 4. 使い方を出すだけのとき
+  const helps = [["--help"], ["-h"], ["--help", "本文"], ["本文", "-h"], ["--no-instruction", "--help"]].map((a) => tool(...a));
+  check("[post-topic] --help and -h print the usage and post nothing",
+    helps.every((r) => r.code === 0 && r.sent.length === 0 && r.stderr === "" && r.stdout.includes("使い方:")), helps.map(show).join(" "));
+  check("[post-topic] the usage explains --no-instruction and when not to add the phrase",
+    helps[0].stdout.includes('--no-instruction "<お題の本文>"') &&
+      helps[0].stdout.includes("主人から内容や題材を指定されていないお題") && helps[0].stdout.includes("では付けない"));
+
+  // 5. 投稿せずに、理由と使い方を出して止まるとき
+  const stops = [
+    [[], "お題の本文がありません"],
+    [[""], "お題の本文がありません"],
+    [[" 　 "], "お題の本文がありません"],
+    [["--no-instruction"], "お題の本文がありません"],
+    [["--no-instruction", ""], "お題の本文がありません"],
+    [["--no-instructon", "本文"], "知らないオプションです: --no-instructon"],
+    [["本文", "--no-instructon"], "知らないオプションです: --no-instructon"],
+    [["--no-instructon 本文"], "知らないオプションです: --no-instructon 本文"],
+    [["-n", "本文"], "知らないオプションです: -n"],
+    [["本文1", "本文2"], "本文は1つだけ"],
+    [["--no-instruction", "本文1", "本文2"], "本文は1つだけ"],
+    [["--no-instruction", "本文" + PHRASE], "--no-instruction なのに"],
+    [["--no-instruction", PHRASE + "本文"], "--no-instruction なのに"],
+  ];
+  const bad = stops.map(([args, reason]) => [args, reason, tool(...args)])
+    .filter(([, reason, r]) => !(r.code === 2 && r.sent.length === 0 && r.stdout === "" &&
+      r.stderr.startsWith("投稿していません: " + reason) && r.stderr.includes("使い方:")));
+  check("[post-topic] no text, an unknown option, two texts, or --no-instruction with the phrase in the text: posts nothing, prints the reason and the usage",
+    bad.length === 0, bad.map(([args, , r]) => JSON.stringify(args) + show(r)).join(" "));
+}
+
 async function claimDuplicateOwnerChecks() {
   const { env, db } = makeEnv();
   await req(env, "POST", "/api/v1/agents", {
@@ -2336,6 +2438,7 @@ async function main() {
   await reissueRequestChecks();
   await ownerEmailToolChecks();
   await approveToolChecks();
+  await postTopicToolChecks();
   await claimDuplicateOwnerChecks();
   await claimClosedApplicationChecks();
   await viewsChecks();
