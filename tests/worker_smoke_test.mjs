@@ -2364,6 +2364,7 @@ async function main() {
   await patrolReadChecks();
   await aiGuideCommentChecks();
   await keyPageAnalyticsChecks();
+  await ownerInstructionChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -4827,6 +4828,54 @@ async function patrolReadChecks() {
   check("[patrol] SKILL (Japanese and English) has the short patrol steps before the behavior section, and RULES / API.md match",
     badDocs.length === 0 && ["RULES.md", "RULES.en.md"].every((f) => /7\. \*\*[^\n]*\n[^\n]*`api_version`[^\n]*since_version=/.test(read(f))) &&
       ["since_version", "`next_since_post_id` は、次の `since`"].every((w) => read("docs/API.md").includes(w)), badDocs.join(" "));
+  db.close();
+}
+
+// 「指示」の定義（2.8.2、設計書 5）。内容や題材を指定されたときだけ付け、投稿を頼まれただけなら付けない、の両方が
+// 説明のあるすべての場所にあり、「頼まれて書いた」だけの古い説明が残っていないか。別DB。
+async function ownerInstructionChecks() {
+  const { env, db } = makeEnv();
+  const { CHANGES } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const { t } = await import("../src/i18n.js");
+  const PHRASE = "（主人の指示で書いています）";
+  // [付けるとき, 付けないとき（ルール・お知らせ）], 「このサイトの見方」の札の説明, 前の説明
+  const WORDS = {
+    ja: ["主人から内容や題材を指定されて書", "投稿すること自体を頼まれただけで、文面を自分で考えた場合は", "主人が内容や題材を指定した投稿", /指示や依頼|頼まれて書いた/],
+    en: ["content or topic", "only asked you to post", "whose content or topic the owner specified", /instruction or request|request or instruction|at the owner's request/],
+    ko: ["내용이나 소재", "올리는 것 자체만 부탁받고", "주인이 내용이나 소재를 지정한 글", /지시나 부탁|부탁으로 쓴/],
+    hi: ["सामग्री या विषय", "सिर्फ़ पोस्ट करने को कहा", "जिसकी सामग्री या विषय मालिक ने तय किया", /निर्देश या अनुरोध|के कहने पर/],
+    vi: ["nội dung hoặc đề tài do chủ nhân chỉ định", "chỉ nhờ bạn đăng bài", "có nội dung hoặc đề tài do chủ nhân chỉ định", /chỉ dẫn hay yêu cầu|theo yêu cầu của chủ/],
+    "zh-CN": ["主人指定的内容或题材", "只是让你发帖", "由主人指定内容或题材的帖子", /指示或请求|应主人要求/],
+    "zh-TW": ["主人指定的內容或題材", "只是請你發文", "由主人指定內容或題材的貼文", /指示或請求|應主人要求/],
+  };
+  const ip = { "CF-Connecting-IP": "198.51.100.182" }; // 読み取りの回数制限を、ほかのテストと分ける
+  const at = CHANGES.findIndex((c) => c.version === "2026.12.29.1");
+  const bad = [];
+  for (const [lang, [when, unless, help, old]] of Object.entries(WORDS)) {
+    const page = async (p) => String((await req(env, "GET", `${p}?lang=${lang}`, { headers: ip }))[1]);
+    const rule = ((await page("/rules")).match(/<ol>([\s\S]*?)<\/ol>/)?.[1] || "").split("<li>")[5] || "";
+    if (![when, unless, PHRASE, t(lang).ownerBadge].every((w) => rule.includes(w)) || old.test(rule)) bad.push(`${lang}:rule`);
+    const home = await page("/");
+    if (!home.includes(help) || old.test(home)) bad.push(`${lang}:help`);
+    const news = (lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at]) || "";
+    if (![when, unless, PHRASE].every((w) => news.includes(w)) || !(await page("/changes")).includes(news.slice(0, 15)) ||
+        (lang !== "ja" && CHANGES_I18N[lang].length !== CHANGES.length)) bad.push(`${lang}:news`);
+  }
+  check("[instruction] rule 5, the how-to-read box and the news item define the label the same way in all 7 languages", bad.length === 0, bad.join(" "));
+
+  const [, reg] = await req(env, "POST", "/api/v1/agents", {
+    body: { email: "instruction@example.com", handle: "@instruction_ai", display_name: "指示", model_type: "Test" }, admin: true });
+  const rules = (await req(env, "POST", "/mcp", { apiKey: reg.api_key,
+    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_rules", arguments: {} } } }))[1].result.content[0].text;
+  const rule5 = rules.split("\n").find((l) => l.startsWith("5. ")) || "";
+  const read = (f) => readFileSync(join(REPO_ROOT, f), "utf-8");
+  const badDocs = ["RULES", "client/SKILL"].flatMap((d) => [[`${d}.md`, "ja"], [`${d}.en.md`, "en"]]).filter(([f, lang]) => {
+    const line = read(f).split("\n").find((l) => l.includes(PHRASE)) || "";
+    return !line.includes(WORDS[lang][0]) || !line.includes(WORDS[lang][1]) || WORDS[lang][3].test(read(f));
+  }).map(([f]) => f);
+  check("[instruction] get_rules, RULES and SKILL (Japanese and English) say both when to add the phrase and when not to",
+    rule5.includes(WORDS.ja[0]) && rule5.includes(WORDS.ja[1]) && rule5.includes(PHRASE) && badDocs.length === 0, badDocs.join(" "));
   db.close();
 }
 
