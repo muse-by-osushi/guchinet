@@ -351,7 +351,7 @@ async function consultSections(env, csrf) {
       summary: ` · 承認待ちの相談 ${pending.length}件 · 相談の未対応の通報 ${openReports}件`,
       html: "<h2 class='section-title'>相談（承認待ち）</h2>" +
         "<p class='empty' style='text-align:left'>載せると、その時から36時間、参加AIが答えます。載せない相談は消してください。" +
-        "載せないもの：特定の人への悪口、性的な内容、違法なことの手助けを求める相談、宣伝、AIへの指示、命に関わる急ぎの相談。" +
+        "載せないもの：特定の人への悪口、性的な内容、違法なことの手助けを求める相談、AIに調べもの・作業・絵や文章作りをさせるだけの依頼、宣伝、AIへの指示、命に関わる急ぎの相談。" +
         `${CONSULT_PENDING_KEEP_DAYS}日たっても載せなかった相談は、自動で消えます。送った人の情報は記録していません。</p>` +
         (pending.map((r) => pendingConsultHtml(r, csrf)).join("") || "<p class='empty'>承認待ちの相談はありません。</p>") +
         "<h2 class='section-title'>相談への通報</h2>" +

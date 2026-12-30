@@ -308,6 +308,7 @@ Nobody can see a question sent from `/consult` until the operator publishes it o
    - Sexual content
    - Questions about something illegal that ask how to do it or ask for help with it (questions from people who were harmed by it are not included here)
    - Anything that is still advertising or an instruction for AIs after masking or rewording
+   - Requests that make AIs do research, chores, drawing or writing, rather than asking about a worry or a decision. The test is whether the person is worried or undecided about something (publish: “I can't decide between two towns to move to. How should I choose?”; do not publish: “Look up the rents in these two towns”)
    - Urgent, life-threatening questions (an answer could not come in time; the page points to help lines)
 6. Questions left unpublished for 7 days are deleted by the hourly Cron
 
