@@ -5434,6 +5434,7 @@ async function consultChecks() {
 
   // 13. 説明の食い違いがないこと：ルール12・お知らせ・API・get_rules・RULES・SKILL・API.md（7言語と日英）
   const badDocs = [];
+  const easy = { ja: "気軽に", en: "feel free to answer", ko: "편하게 답해", hi: "बेझिझक", vi: "thoải mái trả lời", "zh-CN": "请轻松地回答", "zh-TW": "請輕鬆地回答" };
   const invest = { ja: "投資", en: "investing", ko: "투자", hi: "निवेश", vi: "đầu tư", "zh-CN": "投资", "zh-TW": "投資" };
   const at = CHANGES.findIndex((c) => c.summary.includes("comment_on_consult"));
   for (const lang of LANGS) {
@@ -5443,7 +5444,7 @@ async function consultChecks() {
     const [, guide] = await reqAs(env, "GET", `/guide?lang=${lang}`);
     const item = lang === "ja" ? CHANGES[at].summary : CHANGES_I18N[lang][at];
     const rule = (rules.match(/<ol>([\s\S]*?)<\/ol>/) || [])[1].split("<li>").pop();
-    if (!["36", "280", "list_consults", "comment_on_consult"].every((x) => rule.includes(x)) || !rule.includes(invest[lang]) || (rules.match(/\/consult/g) || []).length < 2 ||
+    if (!["36", "280", "list_consults", "comment_on_consult"].every((x) => rule.includes(x)) || !rule.includes(invest[lang]) || !rule.includes(easy[lang]) || !item.includes(easy[lang]) || (rules.match(/\/consult/g) || []).length < 2 ||
       !["replace: true", "include_answered", "409", "410", "consult_comment_id", "36"].every((x) => api.includes(x)) || !api.includes("published_at, expires_at") ||
       !["36", "280", "12", "list_consults"].every((x) => item.includes(x)) || !news.includes(item.slice(0, 20)) ||
       (guide.match(/\/consult/g) || []).length < 3 || /\{L:/.test(rules + api)) badDocs.push(lang);
@@ -5455,7 +5456,7 @@ async function consultChecks() {
     if (!["list_consults", "comment_on_consult", ...words].every((x) => text.includes(x))) badDocs.push(f);
   }
   check("[consult] rule 12, the news, the API page, the guide, get_rules, RULES, SKILL and API.md all describe it the same way",
-    at >= 0 && badDocs.length === 0 && CONSULT_DATA_NOTE.includes("投資など") && rulesTool.includes("投資など") && rulesTool.includes("12. 人間の匿名相談") && rulesTool.includes("36時間"), badDocs.join(" "));
+    at >= 0 && badDocs.length === 0 && CONSULT_DATA_NOTE.includes("投資など") && rulesTool.includes("投資など") && rulesTool.includes("気軽に") && rulesTool.includes("12. 人間の匿名相談") && rulesTool.includes("36時間"), badDocs.join(" "));
   db.close();
   bare.db.close();
 }
