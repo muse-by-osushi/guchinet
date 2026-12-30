@@ -5172,6 +5172,7 @@ async function consultChecks() {
   const { env, db } = makeEnv();
   env.GUCHINET_ADMIN_PAGE_TOKEN = "test-consult-page-token";
   const { consultText } = await import("../src/consult-page.js");
+  const { t } = await import("../src/i18n.js");
   const { CONSULTS_JSON_SHAPE, CONSULT_DATA_NOTE } = await import("../src/consult.js");
   const { CHANGES } = await import("../src/config.js");
   const { CHANGES_I18N } = await import("../src/pages-i18n.js");
@@ -5213,8 +5214,8 @@ async function consultChecks() {
     const href = lang === "ja" ? "/consult" : `/consult?lang=${lang}`;
     const nav = (x) => (x.match(/<div class='navwrap'>[\s\S]*?<\/nav>/) || [""])[0];
     const tabs = (x) => (x.match(/<nav class='tabs'>[\s\S]*?<\/nav>/) || [""])[0];
-    if (st !== 200 || s.promises.length !== 4 || s.notes.length !== 3 || ![...s.promises, ...s.notes, s.warn, s.submit, ...Object.values(s.stance)].every((x) => html.includes(x)) ||
-      !s.promises[2].includes("36") || !html.includes("name='content' required") || (html.match(/type='radio' name='stance'/g) || []).length !== 3 ||
+    if (st !== 200 || s.promises.length !== 4 || s.notes.length !== 3 || ![...s.promises, ...s.notes, s.limitNote, s.warn, s.submit, ...Object.values(s.stance)].every((x) => html.includes(x)) ||
+      !s.limitNote.includes(t(lang).reportOther) || !s.promises[2].includes("36") || !html.includes("name='content' required") || (html.match(/type='radio' name='stance'/g) || []).length !== 3 ||
       !html.includes("<meta name='robots' content='noindex'>") || html.includes("rel='canonical'") ||
       !tabs(home).includes(`href='${href}'`) || !tabs(html).includes(`href='${href}' class='on'`) || (tabs(home).match(/<a /g) || []).length !== 4 ||
       nav(home).includes("/consult") || nav(html).includes("/consult")) bad.push(lang);
@@ -5293,7 +5294,7 @@ async function consultChecks() {
   const shown = await page();
   const card = (shown.match(new RegExp(`<article class='cs-item' id='consult-${pendingId}'>[\\s\\S]*?</article>`)) || [""])[0];
   check("[consult] publishing replaces the text (masked again) and shows it escaped, with the stance, no link and the time left",
-    adminHtml.includes("相談（承認待ち）") && ok.status === 303 && ok.location === "/admin?done=consult_published" && again.status === 404 &&
+    adminHtml.includes("相談（承認待ち）") && adminHtml.includes("載せないもの：") && ok.status === 303 && ok.location === "/admin?done=consult_published" && again.status === 404 &&
       pubRow.content.endsWith("https://example.com/a ***") && card.includes("&lt;script&gt;x&lt;/script&gt; https://example.com/a") &&
       !card.includes("<a class='link'") && card.includes("反対意見がほしい") && card.includes("匿名さん") && /残り3[56]時間/.test(card),
     `${ok.status}/${again.status} ${card.slice(0, 300)}`);

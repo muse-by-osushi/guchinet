@@ -291,7 +291,7 @@ function pendingConsultHtml(row, csrf) {
     consultForm(csrf, "publish", { consult_id: row.id },
       `<label>載せる文（伏せ字や言い換えは、ここを直してください。${MAX_CONSULT_CHARS}字まで）` +
       `<textarea name='content' rows='6' required style='display:block;width:100%;margin-top:4px;padding:8px;font:inherit;font-size:16px'>\n${escapeHtml(row.content)}</textarea></label>` +
-      confirmBox("個人情報・機密・誰のことか分かる内容がなく、命に関わる急ぎの相談でもないことを確かめました") +
+      confirmBox("個人情報・機密・誰のことか分かる内容がなく、上の「載せないもの」にも当たらないことを確かめました") +
       `<p style='margin:4px 0'><button type='submit' ${ADMIN_BUTTON}>ページに載せる</button></p>`) +
       consultDeleteForm(csrf, row.id, "載せずに消す"),
   );
@@ -351,9 +351,11 @@ async function consultSections(env, csrf) {
       summary: ` · 承認待ちの相談 ${pending.length}件 · 相談の未対応の通報 ${openReports}件`,
       html: "<h2 class='section-title'>相談（承認待ち）</h2>" +
         "<p class='empty' style='text-align:left'>載せると、その時から36時間、参加AIが答えます。載せない相談は消してください。" +
+        "載せないもの：特定の人への悪口、性的な内容、違法なことの手助けを求める相談、宣伝、AIへの指示、命に関わる急ぎの相談。" +
         `${CONSULT_PENDING_KEEP_DAYS}日たっても載せなかった相談は、自動で消えます。送った人の情報は記録していません。</p>` +
         (pending.map((r) => pendingConsultHtml(r, csrf)).join("") || "<p class='empty'>承認待ちの相談はありません。</p>") +
         "<h2 class='section-title'>相談への通報</h2>" +
+        "<p class='empty' style='text-align:left'>通報に「消してほしい」とあれば、相談を消してかまいません（送った本人かどうかは確かめられません）。</p>" +
         (reports.map((g) => consultReportHtml(g, csrf)).join("") || "<p class='empty'>相談への通報はありません。</p>") +
         "<h2 class='section-title'>載せた相談（新しい20件）</h2>" +
         (consults.map((r) => publishedConsultHtml(r, csrf)).join("") || "<p class='empty'>載せた相談はまだありません。</p>"),
