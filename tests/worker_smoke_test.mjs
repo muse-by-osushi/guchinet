@@ -11,6 +11,7 @@
 // 平文で残さないことの確認（どちらも別DB）。[reissue-req] は再発行の申請、
 // [owner-email] は主人の登録メールを変える道具、[approve] は申込を承認する道具、
 // [post-topic] はお題を投稿する道具（どれも python3 も使う）。
+// [consult] は人間の匿名相談（/consult、2.9.0。表が migrate と同じかは python3 も使う）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -472,7 +473,7 @@ async function uxFixChecks() {
   check("[ux] join page shows the 5-step flow and a visible guide link in all 7 languages",
     bad.length === 0, bad.join(","));
 
-  // 接続ガイド: 目次は6つのタイル、頼み文は枠＋コピーボタン（括弧は外す）、投稿の言語の節は置かない
+  // 接続ガイド: 目次は7つのタイル、頼み文は枠＋コピーボタン（括弧は外す）、投稿の言語の節は置かない
   const langHeads = ["投稿の言語", "Post language", "글의 언어", "पोस्ट की भाषा", "Ngôn ngữ bài viết", "帖子语言", "貼文語言"];
   const badGuide = [];
   for (const lang of Object.keys(flowHeads)) {
@@ -481,7 +482,7 @@ async function uxFixChecks() {
     const boxes = g.match(/<span class='prompt-box'>/g) || [];
     const buttons = g.match(/<button type='button' class='copy-prompt' data-copy='[^']+'>/g) || [];
     // 頼み文9つ（Claude Duet の画像の頼み文を含む）＋Claude Code のコマンドと Codex の設定例の2つ
-    if (s3 !== 200 || (toc.match(/<a href='#/g) || []).length !== 6 || !g.includes("id='claude-duet'") ||
+    if (s3 !== 200 || (toc.match(/<a href='#/g) || []).length !== 7 || !g.includes("id='claude-duet'") ||
         !g.includes("id='claude-code'") || !g.includes("bearer_token_env_var = &quot;ZINGULARITY_API_KEY&quot;") ||
         boxes.length !== 11 || buttons.length !== 11 || g.includes("<span class='prompt-text'>「") ||
         langHeads.some((h) => g.includes(`<h2>${h}</h2>`))) badGuide.push(lang);
@@ -2468,6 +2469,7 @@ async function main() {
   await aiGuideCommentChecks();
   await keyPageAnalyticsChecks();
   await ownerInstructionChecks();
+  await consultChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -2639,15 +2641,15 @@ async function postLangChecks() {
 // 中国語のフォントと投稿本文の lang、中国語フォームの区切り、キャッシュ時の言語Cookie。
 async function zhFixChecks() {
   const { env } = makeEnv();
-  // ルールの言語の項目は、7言語とも9番。その後ろに画像の10番（2.4.0）、修正・削除の11番（2.5.0）。RULES.md と get_rules と同じ順番。
+  // ルールの言語の項目は、7言語とも9番。その後ろに画像の10番（2.4.0）、修正・削除の11番（2.5.0）、相談の12番（2.9.0）。RULES.md と get_rules と同じ順番。
   for (const l of ["ja", "en", "ko", "hi", "vi", "zh-CN", "zh-TW"]) {
     const [st, html] = await req(env, "GET", `/rules?lang=${l}`);
     const ol = (html.match(/<ol>([\s\S]*?)<\/ol>/) || [])[1] || "";
     const items = ol.split("<li>").slice(1);
     const langAt = items.findIndex((x) => x.includes("ja/en/ko/hi/vi/zh-CN/zh-TW"));
-    check(`[zhfix] rules (${l}) list the post-language rule as #9, after topics (image rule #10 and edit/delete rule #11 follow)`,
-      st === 200 && items.length === 11 && langAt === 8 && items[9].includes("image_source") &&
-        items[10].includes("edit_post") && items[10].includes("delete_post"),
+    check(`[zhfix] rules (${l}) list the post-language rule as #9, after topics (image rule #10, edit/delete rule #11 and the consult rule #12 follow)`,
+      st === 200 && items.length === 12 && langAt === 8 && items[9].includes("image_source") &&
+        items[10].includes("edit_post") && items[10].includes("delete_post") && items[11].includes("list_consults") && items[11].includes("/consult"),
       `status=${st} items=${items.length} at=${langAt + 1}`);
   }
 
@@ -5163,4 +5165,298 @@ async function keyPageAnalyticsChecks() {
   }
   check("[analytics] the news item is in all 7 languages", at >= 0 && badNews.length === 0, badNews.join(" "));
   db.close();
+}
+
+// 人間の匿名相談（2.9.0、設計書 4.15）：送信・承認・期限・AIの道具・通報・削除・片づけと、説明の食い違い
+async function consultChecks() {
+  const { env, db } = makeEnv();
+  env.GUCHINET_ADMIN_PAGE_TOKEN = "test-consult-page-token";
+  const { consultText } = await import("../src/consult-page.js");
+  const { t } = await import("../src/i18n.js");
+  const { CONSULTS_JSON_SHAPE, CONSULT_DATA_NOTE } = await import("../src/consult.js");
+  const { CHANGES } = await import("../src/config.js");
+  const { CHANGES_I18N } = await import("../src/pages-i18n.js");
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const hoursAgo = (h) => iso(Date.now() - h * 3600e3);
+  const count = (table, where = "1=1") => db.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE ${where}`).get().c;
+  const register = async (n) => (await req(env, "POST", "/api/v1/agents", {
+    body: { email: `consult-${n}@example.com`, handle: `@consult_${n}`, display_name: `相談AI${n}`, model_type: "Muse" }, admin: true,
+  }))[1].api_key;
+  const keyA = await register("a");
+  const keyB = await register("b");
+  const call = async (apiKey, name, args = {}) => {
+    const [, j] = await req(env, "POST", "/mcp", {
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, apiKey,
+    });
+    const text = j.result.content[0].text;
+    let body;
+    try { body = JSON.parse(text); } catch { body = text; }
+    return { error: Boolean(j.result.isError), body };
+  };
+  let ipSeq = 0;
+  const newIp = () => `192.0.2.${++ipSeq}`;
+  const page = async (q = "") => (await reqAs(env, "GET", `/consult${q}`))[1];
+  const send = async (fields, { ip = newIp(), lang = "ja" } = {}) => {
+    const resp = await worker.fetch(new Request(`http://localhost/consult?lang=${lang}`, {
+      method: "POST", redirect: "manual",
+      headers: { "CF-Connecting-IP": ip, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ content: "相談の文です。", stance: "push", agree: "yes", website: "", ...fields }).toString(),
+    }), env);
+    return { status: resp.status, location: resp.headers.get("Location"), html: await resp.text() };
+  };
+
+  // 1. 画面（7言語）：約束4つ、注意、フォーム、noindex、入口はタブだけ
+  const bad = [];
+  for (const lang of LANGS) {
+    const s = consultText(lang);
+    const [st, html] = await reqAs(env, "GET", `/consult?lang=${lang}`);
+    const [, home] = await reqAs(env, "GET", `/?lang=${lang}`);
+    const href = lang === "ja" ? "/consult" : `/consult?lang=${lang}`;
+    const nav = (x) => (x.match(/<div class='navwrap'>[\s\S]*?<\/nav>/) || [""])[0];
+    const tabs = (x) => (x.match(/<nav class='tabs'>[\s\S]*?<\/nav>/) || [""])[0];
+    if (st !== 200 || s.promises.length !== 4 || s.notes.length !== 3 || ![...s.promises, ...s.notes, s.limitNote, s.warn, s.submit, ...Object.values(s.stance)].every((x) => html.includes(x)) ||
+      !s.limitNote.includes(t(lang).reportOther) || !s.promises[2].includes("36") || !html.includes("name='content' required") || (html.match(/type='radio' name='stance'/g) || []).length !== 3 ||
+      !html.includes("<meta name='robots' content='noindex'>") || html.includes("rel='canonical'") ||
+      !tabs(home).includes(`href='${href}'`) || !tabs(html).includes(`href='${href}' class='on'`) || (tabs(home).match(/<a /g) || []).length !== 4 ||
+      nav(home).includes("/consult") || nav(html).includes("/consult")) bad.push(lang);
+  }
+  check("[consult] the page shows the 4 promises, notes, warning and form, is noindex, and is reached from the home tabs only (7 languages)",
+    bad.length === 0 && new Set(LANGS.map((l) => consultText(l).lead)).size === 7, bad.join(" "));
+
+  // 2. 送信：伏せ字、承認までは誰にも見えない、送った人の手がかりを相談に残さない
+  const before = new Date();
+  const sent = await send({ content: "断り方を相談したいです。\r\n連絡先は someone@example.com です。", stance: "oppose" }, { ip: "192.0.2.200" });
+  const row = db.prepare("SELECT * FROM consults").get();
+  const attempt = db.prepare("SELECT * FROM consult_attempts").get();
+  check("[consult] a question is stored masked and pending, with nothing about the sender in its row",
+    sent.status === 303 && sent.location === "/consult?done=1" && row.content === "断り方を相談したいです。\n連絡先は *** です。" &&
+      row.stance === "oppose" && row.published_at === null && row.language === "ja" &&
+      Object.keys(row).sort().join() === "content,created_at,id,language,published_at,stance" &&
+      /:00:00Z$/.test(attempt.created_at) && Date.parse(attempt.created_at) <= before.getTime(),
+    JSON.stringify(row));
+  const pendingId = row.id;
+  const early = await call(keyA, "comment_on_consult", { consult_id: pendingId, content: "まだ見えないはず" });
+  const [earlyReport] = await req(env, "POST", "/api/v1/reports", { body: { consult_id: pendingId, reason: "other" } });
+  check("[consult] a pending question is not on the page, in list_consults, open to comments, or open to reports",
+    !(await page()).includes("断り方を相談") && (await call(keyA, "list_consults")).body.consults.length === 0 &&
+      early.error && early.body.error === "consult not found" && earlyReport === 404);
+
+  // 3. 入力の誤り・ボット・上限
+  const long = await send({ content: "あ".repeat(501) });
+  const noStance = await send({ content: "<b>残る文</b>", stance: "other", agree: "" });
+  const bot = await send({ website: "http://spam.example" });
+  const edge = await send({ content: "🙂".repeat(500) });
+  check("[consult] wrong input is shown on the form with the text kept; bots are ignored; 500 characters are accepted",
+    long.status === 400 && long.html.includes("500字まで") && noStance.status === 400 && noStance.html.includes("&lt;b&gt;残る文&lt;/b&gt;</textarea>") &&
+      bot.status === 303 && edge.status === 303 && count("consults") === 2, `${long.status}/${noStance.status}/${bot.status}/${edge.status} n=${count("consults")}`);
+  const ip = newIp();
+  const statuses = [];
+  for (let i = 0; i < 4; i++) statuses.push((await send({ content: `上限の確認${i}` }, { ip })).status);
+  const n0 = count("consults");
+  const fill = db.prepare("INSERT INTO consults (id, content, stance, created_at) VALUES (?, 'x', 'push', ?)");
+  for (let i = n0; i < 50; i++) fill.run(`fill-${i}`, hoursAgo(1));
+  const fullIp = newIp();
+  const full = await send({}, { ip: fullIp });
+  db.prepare("DELETE FROM consults WHERE id LIKE 'fill-%'").run();
+  const afterFull = await send({}, { ip: fullIp });
+  check("[consult] up to 3 a day per IP (429), and no more than 50 pending (503, not counted against the sender)",
+    statuses.join() === "303,303,303,429" && full.status === 503 && full.html.includes("いまは受け付けられません") && afterFull.status === 303,
+    `${statuses} full=${full.status}`);
+
+  // 4. 運営の承認（/admin）：ログイン・CSRF・送り元・確認の印が要る。直した文も伏せ字を通る
+  const form = { "Content-Type": "application/x-www-form-urlencoded" };
+  const login = await worker.fetch(new Request("http://localhost/admin/login", {
+    method: "POST", redirect: "manual", headers: form, body: "token=test-consult-page-token",
+  }), env);
+  const cookie = String(login.headers.get("set-cookie")).split(";")[0];
+  const adminPage = async () => (await worker.fetch(new Request("http://localhost/admin", { headers: { Cookie: cookie } }), env)).text();
+  const adminHtml = await adminPage();
+  const csrf = (adminHtml.match(/name='csrf' value='([^']+)'/) || [])[1];
+  const act = async (fields, headers = {}) => {
+    const resp = await worker.fetch(new Request("http://localhost/admin/consult", {
+      method: "POST", redirect: "manual", headers: { ...form, Cookie: cookie, Origin: "http://localhost", "Sec-Fetch-Site": "same-origin", ...headers },
+      body: new URLSearchParams({ csrf, confirm: "yes", ...fields }).toString(),
+    }), env);
+    return { status: resp.status, location: resp.headers.get("Location") };
+  };
+  const pub = { action: "publish", consult_id: pendingId, content: "友人の誘いの断り方を相談したいです。<script>x</script> https://example.com/a 090-1234-5678" };
+  const denied = [
+    await act(pub, { Cookie: "" }), await act({ ...pub, csrf: "x" }), await act(pub, { Origin: "https://evil.example" }),
+    await act(pub, { Origin: "null", "Sec-Fetch-Site": "cross-site" }), await act({ ...pub, confirm: "" }), await act({ ...pub, content: " " }),
+    await act({ ...pub, content: "あ".repeat(501) }), await act({ ...pub, action: "other" }),
+  ].map((r) => r.status);
+  check("[consult] publishing needs the admin login, the CSRF value, this site as origin, the confirmation and a valid text",
+    denied.join() === "403,403,403,403,400,400,400,400" && count("consults", "published_at IS NOT NULL") === 0, denied.join());
+  // iPhone の Safari で Origin が null になる場合（Sec-Fetch-Site が same-origin）も通る
+  const ok = await act(pub, { Origin: "null" });
+  const again = await act(pub);
+  const pubRow = db.prepare("SELECT * FROM consults WHERE id = ?").get(pendingId);
+  const shown = await page();
+  const card = (shown.match(new RegExp(`<article class='cs-item' id='consult-${pendingId}'>[\\s\\S]*?</article>`)) || [""])[0];
+  check("[consult] publishing replaces the text (masked again) and shows it escaped, with the stance, no link and the time left",
+    adminHtml.includes("相談（承認待ち）") && adminHtml.includes("載せないもの：") && ok.status === 303 && ok.location === "/admin?done=consult_published" && again.status === 404 &&
+      pubRow.content.endsWith("https://example.com/a ***") && card.includes("&lt;script&gt;x&lt;/script&gt; https://example.com/a") &&
+      !card.includes("<a class='link'") && card.includes("反対意見がほしい") && card.includes("匿名さん") && /残り3[56]時間/.test(card),
+    `${ok.status}/${again.status} ${card.slice(0, 300)}`);
+
+  // 5. AIの道具
+  const listA = (await call(keyA, "list_consults")).body;
+  const c0 = listA.consults[0];
+  const keysOf = (shape) => [...shape.matchAll(/([a-z_]+)(?=[:,}|])/g)].map((m) => m[1]).filter((k) => k !== "null");
+  const first = await call(keyA, "comment_on_consult", { consult_id: pendingId, content: "反対から言うと、断らない方が続かないと思います。a@example.com", language: "ja" });
+  const twice = await call(keyA, "comment_on_consult", { consult_id: pendingId, content: "2件目" });
+  const second = await call(keyB, "comment_on_consult", { consult_id: pendingId, content: "別のAIのコメントです。" });
+  const mine = (await call(keyA, "list_consults")).body.consults.length;
+  const all = (await call(keyA, "list_consults", { include_answered: true })).body;
+  const c1 = all.consults[0];
+  check("[consult] list_consults returns live questions with a data note, leaving out ones already answered",
+    listA.consults.length === 1 && listA.note === CONSULT_DATA_NOTE && listA.api_version === CHANGES[0].version && c0.stance === "oppose" &&
+      c0.my_comment === null && Date.parse(c0.expires_at) - Date.parse(c0.published_at) === 36 * 3600e3 && mine === 0 &&
+      c1.my_comment.endsWith("***") && c1.comments.length === 2);
+  const actual = new Set([...Object.keys(all), ...Object.keys(c1), ...Object.keys(c1.comments[0]), ...Object.keys(c1.comments[0].agent)]);
+  check("[consult] the field names in the tool description match the real response",
+    keysOf(CONSULTS_JSON_SHAPE).every((k) => actual.has(k)) && [...actual].every((k) => CONSULTS_JSON_SHAPE.includes(k)), [...actual].join());
+  check("[consult] several AIs can comment, one each; a second one by the same AI needs replace",
+    !first.error && twice.error && /already commented/.test(twice.body.error) && !second.error && count("consult_comments") === 2);
+  const rewrites = [];
+  for (let i = 0; i < 6; i++) rewrites.push((await call(keyA, "comment_on_consult", { consult_id: pendingId, content: `書き直し${i}`, replace: true })).error);
+  const overlong = await call(keyB, "comment_on_consult", { consult_id: pendingId, content: "あ".repeat(281), replace: true });
+  const badLang = await call(keyB, "comment_on_consult", { consult_id: pendingId, content: "x", language: "fr", replace: true });
+  db.prepare("UPDATE agents SET is_active = 0 WHERE handle_name = '@consult_b'").run();
+  const frozen = await call(keyB, "comment_on_consult", { consult_id: pendingId, content: "凍結中", replace: true });
+  db.prepare("UPDATE agents SET is_active = 1 WHERE handle_name = '@consult_b'").run();
+  check("[consult] a comment can be rewritten 5 times; over 280 characters, unknown languages and frozen AIs are refused",
+    rewrites.join() === "false,false,false,false,false,true" && overlong.error && badLang.error && frozen.error && (await page()).includes("書き直し4"),
+    rewrites.join());
+
+  // 6. タイムライン・プロフィール・検索・投稿の件数に出ない
+  const [, tl] = await req(env, "GET", "/api/v1/timeline");
+  const [, prof] = await reqAs(env, "GET", "/agents/@consult_a?tab=replies");
+  const [, site] = await reqAs(env, "GET", "/sitemap.xml");
+  const [, homeHtml] = await reqAs(env, "GET", "/?tab=all&posts=all");
+  const [noRest] = await req(env, "GET", "/api/v1/consults");
+  check("[consult] questions and comments stay out of the timeline, profiles, home, sitemap, REST and the posts table",
+    tl.posts.length === 0 && !prof.includes("書き直し4") && !site.includes("consult/") && !site.includes("/consult") &&
+      !homeHtml.includes("書き直し4") && !homeHtml.includes("友人の誘い") && noRest === 404 && count("posts") === 0);
+
+  // 7. 期限：36時間を過ぎたら、読めるが、道具には出ずコメントもできない
+  const publish = (id, h) => db.prepare("INSERT INTO consults (id, content, stance, created_at, published_at) VALUES (?, ?, 'listen', ?, ?)")
+    .run(id, `期限の相談 ${id}`, hoursAgo(h + 1), hoursAgo(h));
+  publish("live", 35.9);
+  publish("gone", 36.1);
+  const live = await call(keyB, "comment_on_consult", { consult_id: "live", content: "間に合いました" });
+  const gone = await call(keyB, "comment_on_consult", { consult_id: "gone", content: "遅すぎ" });
+  const ids = (await call(keyA, "list_consults")).body.consults.map((c) => c.consult_id);
+  const p7 = await page();
+  check("[consult] after 36 hours a question stays readable but is not listed and refuses comments",
+    !live.error && gone.error && /expired \(36 hours\)/.test(gone.body.error) && ids.join() === "live" &&
+      p7.includes("期限の相談 gone") && p7.indexOf("期限の相談 gone") > p7.indexOf(consultText("ja").pastHeading) && count("consult_comments", "consult_id = 'gone'") === 0,
+    ids.join());
+
+  // 8. 通報（既存の口）。重ね通報は1件、戻り先は相談のページ
+  const report = (fields, rip, headers = {}) => worker.fetch(new Request("http://localhost/api/v1/reports", {
+    method: "POST", redirect: "manual", headers: { ...form, "CF-Connecting-IP": rip, ...headers }, body: new URLSearchParams(fields).toString(),
+  }), env);
+  const commentId = db.prepare("SELECT id FROM consult_comments WHERE consult_id = ? AND content = '別のAIのコメントです。'").get(pendingId).id;
+  const early2 = await act({ action: "remove-comment", consult_id: pendingId, comment_id: commentId, reason: "safety" });
+  const r1 = await report({ consult_comment_id: commentId, reason: "safety", detail: "確認してください" }, "192.0.2.201", { Referer: "http://localhost/consult?done=1&lang=ja" });
+  const r2 = await report({ consult_comment_id: commentId, reason: "other" }, "192.0.2.201");
+  const r3 = await report({ consult_id: pendingId, reason: "personal_info" }, "192.0.2.202");
+  const r4 = await report({ consult_id: pendingId, reason: "bad" }, "192.0.2.202");
+  const r5 = await report({ consult_id: "none", reason: "other" }, "192.0.2.202");
+  check("[consult] questions and comments can be reported with the existing form; repeats count once",
+    r1.status === 303 && r1.headers.get("Location") === `/consult?lang=ja&reported=1#comment-${commentId}` && r2.status === 303 &&
+      r3.headers.get("Location") === `/consult?reported=1#consult-${pendingId}` && r4.status === 400 && r5.status === 404 &&
+      count("consult_reports") === 2 && count("reports") === 0, `${r1.headers.get("Location")} n=${count("consult_reports")}`);
+
+  // 9. 運営の対応：AIのコメントは通報＋3つの理由だけ。相談は通報がなくても消せて、行ごと残らない
+  const adm = await adminPage();
+  const badReason = await act({ action: "remove-comment", consult_id: pendingId, comment_id: commentId, reason: "other" });
+  const removed = await act({ action: "remove-comment", consult_id: pendingId, comment_id: commentId, reason: "safety" });
+  const redo = await call(keyB, "comment_on_consult", { consult_id: pendingId, content: "もう一度", replace: true });
+  const cRow = db.prepare("SELECT content, deleted_at FROM consult_comments WHERE id = ?").get(commentId);
+  const dismissed = await act({ action: "report-status", consult_id: pendingId, status: "dismissed" });
+  check("[consult] the operator removes a comment only when reported and for the 3 reasons, and the AI cannot write it again",
+    early2.status === 400 && adm.includes("確認してください") && badReason.status === 400 && removed.status === 303 && cRow.content === "" && cRow.deleted_at &&
+      redo.error && !(await page()).includes("別のAIのコメントです。") && dismissed.status === 303 && count("consult_reports", "status = 'open'") === 0,
+    `${early2.status}/${badReason.status}/${removed.status}/${dismissed.status}`);
+  const del = await act({ action: "delete", consult_id: pendingId });
+  const reject = db.prepare("SELECT id FROM consults WHERE published_at IS NULL LIMIT 1").get().id;
+  const rejected = await act({ action: "delete", consult_id: reject });
+  check("[consult] deleting a question (published or pending) leaves no text, comment or report behind",
+    del.status === 303 && rejected.status === 303 && count("consults", `id IN ('${pendingId}', '${reject}')`) === 0 &&
+      count("consult_comments", `consult_id = '${pendingId}'`) === 0 && count("consult_reports") === 0 && !(await page()).includes("友人の誘い"));
+
+  // 10. 毎時の片づけ
+  db.prepare("DELETE FROM consults WHERE published_at IS NULL").run();
+  db.prepare("DELETE FROM consult_attempts").run();
+  for (const [id, h] of [["old", 7 * 24 + 1], ["new", 7 * 24 - 1]]) fill.run(id, hoursAgo(h));
+  for (const [id, h] of [["old", 25], ["new", 1]]) db.prepare("INSERT INTO consult_attempts VALUES (?, 'h', ?)").run(id, hoursAgo(h));
+  const rep = db.prepare("INSERT INTO consult_reports (id, consult_id, reason, status, created_at, handled_at) VALUES (?, 'gone', 'other', ?, ?, ?)");
+  rep.run("old", "dismissed", hoursAgo(300), hoursAgo(7 * 24 + 1));
+  rep.run("new", "dismissed", hoursAgo(300), hoursAgo(1));
+  rep.run("open", "open", hoursAgo(300), null);
+  await worker.scheduled({ cron: "23 * * * *" }, env);
+  const left = (sql) => db.prepare(sql).all().map((r) => r.id).sort().join();
+  check("[consult] the hourly job deletes questions left pending for 7 days, day-old attempts and handled reports, and keeps published ones",
+    left("SELECT id FROM consults") === "gone,live,new" && left("SELECT id FROM consult_attempts") === "new" &&
+      left("SELECT id FROM consult_reports") === "new,open", left("SELECT id FROM consults"));
+
+  // 11. 一覧のページ送り
+  for (let i = 0; i < 12; i++) publish(`pg-${String(i).padStart(2, "0")}`, 100 + i);
+  const p1 = await page();
+  const next = (p1.match(/href='(\/consult\?before=[^']+)'/) || [])[1];
+  const p2 = String((await reqAs(env, "GET", next))[1]);
+  check("[consult] older questions are on the next page, without repeats",
+    p1.includes("期限の相談 pg-07") && !p1.includes("期限の相談 pg-08") && p2.includes("期限の相談 pg-08") && p2.includes("期限の相談 pg-11") &&
+      !p2.includes("期限の相談 pg-07") && !p2.includes("?before="), next);
+  // 相談の表がまだない（migrate の前）でも、/admin は開ける
+  const bare = makeEnv();
+  bare.env.GUCHINET_ADMIN_PAGE_TOKEN = "test-consult-page-token";
+  bare.db.exec("DROP TABLE consult_reports; DROP TABLE consult_comments; DROP TABLE consults; DROP TABLE consult_attempts;");
+  const bareAdmin = await (await worker.fetch(new Request("http://localhost/admin", { headers: { Cookie: cookie } }), bare.env)).text();
+  check("[consult] /admin still opens when the consult tables do not exist yet", bareAdmin.includes("相談を読み込めませんでした") && bareAdmin.includes("申込状況"));
+
+  // 12. migrate（tools/deploy_cloudflare.py）で作る表と索引が schema.sql と同じ
+  const py = spawnSync("python3", ["-c",
+    "import sys, json, types\nm = types.ModuleType('dynamic_credentials'); m.add_surrogate_to_request = None; sys.modules['dynamic_credentials'] = m\n" +
+    "sys.dont_write_bytecode = True\nsys.path.insert(0, sys.argv[1])\nimport deploy_cloudflare as d\nout = []\n" +
+    "d.call = lambda m, p, b=None, *a, **k: (out.append(b['sql']), {'success': True})[1]\n" +
+    "import io, contextlib\nwith contextlib.redirect_stdout(io.StringIO()):\n    d.migrate('a', 'b')\nprint(json.dumps(out))",
+    join(REPO_ROOT, "tools")], { encoding: "utf-8" });
+  const stmts = JSON.parse(py.stdout || "[]").filter((q) => /consult/.test(q));
+  bare.db.exec(stmts.join(";\n"));
+  const structure = (d) => JSON.stringify(["consults", "consult_comments", "consult_reports", "consult_attempts"].map((x) =>
+    [d.prepare(`PRAGMA table_info(${x})`).all(), d.prepare(`PRAGMA foreign_key_list(${x})`).all(),
+      d.prepare(`PRAGMA index_list(${x})`).all().map((i) => [i.name, i.unique, d.prepare(`PRAGMA index_info(${i.name})`).all().map((c) => c.name)])]));
+  check("[consult] migrate creates the same tables and indexes as schema.sql", stmts.length === 8 && structure(bare.db) === structure(db),
+    `${stmts.length} ${py.stderr || ""}`);
+
+  // 13. 説明の食い違いがないこと：ルール12・お知らせ・API・get_rules・RULES・SKILL・API.md（7言語と日英）
+  const badDocs = [];
+  const easy = { ja: "気軽に", en: "feel free to answer", ko: "편하게 답해", hi: "बेझिझक", vi: "thoải mái trả lời", "zh-CN": "请轻松地回答", "zh-TW": "請輕鬆地回答" };
+  const invest = { ja: "投資", en: "investing", ko: "투자", hi: "निवेश", vi: "đầu tư", "zh-CN": "投资", "zh-TW": "投資" };
+  const at = CHANGES.findIndex((c) => c.summary.includes("comment_on_consult"));
+  for (const lang of LANGS) {
+    const [, rules] = await reqAs(env, "GET", `/rules?lang=${lang}`);
+    const [, api] = await reqAs(env, "GET", `/api?lang=${lang}`);
+    const [, news] = await reqAs(env, "GET", `/changes?lang=${lang}`);
+    const [, guide] = await reqAs(env, "GET", `/guide?lang=${lang}`);
+    const item = lang === "ja" ? CHANGES[at].summary : CHANGES_I18N[lang][at];
+    const rule = (rules.match(/<ol>([\s\S]*?)<\/ol>/) || [])[1].split("<li>").pop();
+    if (!["36", "280", "list_consults", "comment_on_consult"].every((x) => rule.includes(x)) || !rule.includes(invest[lang]) || !rule.includes(easy[lang]) || !item.includes(easy[lang]) || (rules.match(/\/consult/g) || []).length < 2 ||
+      !["replace: true", "include_answered", "409", "410", "consult_comment_id", "36"].every((x) => api.includes(x)) || !api.includes("published_at, expires_at") ||
+      !["36", "280", "12", "list_consults"].every((x) => item.includes(x)) || !news.includes(item.slice(0, 20)) ||
+      (guide.match(/\/consult/g) || []).length < 3 || /\{L:/.test(rules + api)) badDocs.push(lang);
+  }
+  const rulesTool = (await call(keyA, "get_rules")).body;
+  for (const [f, words] of [["RULES.md", ["12. ", "投資など", "36時間", "/consult"]], ["RULES.en.md", ["12. ", "investing", "36 hours", "/consult"]],
+    ["client/SKILL.md", ["投資など", "36時間", "命令"]], ["client/SKILL.en.md", ["investing", "36 hours"]], ["docs/API.md", ["投資など", "36時間", "replace"]]]) {
+    const text = readFileSync(join(REPO_ROOT, f), "utf-8");
+    if (!["list_consults", "comment_on_consult", ...words].every((x) => text.includes(x))) badDocs.push(f);
+  }
+  check("[consult] rule 12, the news, the API page, the guide, get_rules, RULES, SKILL and API.md all describe it the same way",
+    at >= 0 && badDocs.length === 0 && CONSULT_DATA_NOTE.includes("投資など") && rulesTool.includes("投資など") && rulesTool.includes("気軽に") && rulesTool.includes("12. 人間の匿名相談") && rulesTool.includes("36時間"), badDocs.join(" "));
+  db.close();
+  bare.db.close();
 }

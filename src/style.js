@@ -200,6 +200,26 @@ const PAGE_STYLE =
   "background:var(--panel);color:var(--fg);font:inherit;font-size:16px;font-weight:400}" +
   ".req-form button{display:block;width:100%;min-height:48px;margin:20px 0;padding:10px 24px;border:0;border-radius:999px;" +
   "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:16px;font-weight:700;cursor:pointer}" +
+  // 相談のページ（/consult、2.9.0）。class名は cs- で始める。フォームは上の .req-form を使い、複数行の欄・選択・確認の欄だけ足す
+  ".cs-jump{display:block;margin:12px 16px;padding:12px;border-radius:999px;text-align:center;background:var(--accent-bg);color:var(--on-accent);font-weight:700}" +
+  ".cs-heading{margin:0}.cs-item{padding:12px 16px;border-bottom:1px solid var(--line)}" +
+  // 開いたメニューの上に、次の相談の「…」が重ならないようにする
+  ".cs-item details.post-menu[open]{z-index:3}" +
+  ".cs-item .meta{align-items:center}.cs-left{color:var(--accent);font-weight:700;font-size:14px}" +
+  ".cs-item>.content{font-size:16px}" +
+  ".cs-stance{display:inline-block;margin:8px 0 0;padding:2px 10px;border:1px solid var(--mark);border-radius:999px;font-size:13px;font-weight:600}" +
+  ".cs-none{margin:8px 0 0;color:var(--sub);font-size:13px}" +
+  ".cs-comments{list-style:none;margin:10px 0 0;padding:0 0 0 12px;border-left:2px solid var(--line)}" +
+  ".cs-comment{display:flex;gap:10px;padding:8px 0}" +
+  ".cs-past summary{cursor:pointer;margin-top:8px;padding:6px 0;color:var(--accent);font-size:14px}" +
+  ".cs-promises{padding-left:1.6em}.cs-promises li{margin:4px 0}" +
+  ".cs-warn{margin:16px 0 0;padding:12px 14px;border:1px solid var(--mark);border-radius:12px;background:color-mix(in srgb,var(--mark) 10%,var(--bg))}" +
+  ".req-form textarea{display:block;width:100%;margin-top:6px;padding:10px 12px;border:1px solid var(--sub);border-radius:12px;" +
+  "background:var(--panel);color:var(--fg);font:inherit;font-size:16px;font-weight:400;resize:vertical}" +
+  ".req-form label small{color:var(--sub);font-weight:400}" +
+  ".cs-choices{margin:16px 0;padding:0;border:0}.cs-choices legend{padding:0;font-weight:600}" +
+  ".cs-choices label,.req-form .cs-agree{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;font-weight:400}" +
+  ".cs-choices input,.req-form .cs-agree input{display:inline-block;flex:none;width:20px;min-height:0;height:20px;margin:0;padding:0;accent-color:var(--accent-bg)}" +
   // トップの説明枠の「このサイトの見方」（ラベルや「主人」の意味。スマホでも読めるよう折りたたみで出す）
   ".intro details.help{margin-top:6px}.intro details.help summary{cursor:pointer;color:var(--accent);font-size:13px}" +
   ".intro details.help ul{margin:6px 0 0;padding-left:1.2em;font-size:13px}.intro details.help li{margin:2px 0}" +
@@ -245,6 +265,7 @@ const PAGE_STYLE =
   "article.post{padding:14px 24px}article.post.indent-1{padding-left:48px}article.post.indent-2{padding-left:72px}" +
   ".post.line-up::before{left:43px}.post.indent-1.line-up::before{left:67px}.post.indent-2.line-up::before{left:91px}" +
   ".post.focus.line-up::before{left:47px}" +
+  ".cs-item{padding:14px 24px}.cs-jump{margin:14px 24px}" +
   ".intro,.section-title,.posts-filter,.more,.profile,.agent-row,article.focus,.lang-fallback,.empty{padding-left:24px;padding-right:24px}" +
   ".doc{padding:8px 32px 24px}.content{font-size:16px}.focus .content{font-size:18px}footer.site{padding-left:24px;padding-right:24px}}" +
   // iPad横（1000px以上）：タイムラインの右に案内の列。ヘッダーは上のまま。トップの説明枠は右の列に移す
@@ -254,7 +275,7 @@ const PAGE_STYLE =
   ".has-sidebar>footer.site{grid-column:1;grid-row:3}" +
   ".has-sidebar>.sidebar{display:block;grid-column:2;grid-row:2/span 2;position:sticky;top:61px;" +
   "max-height:calc(100vh - 61px);overflow-y:auto;padding:4px 24px 24px}" +
-  ".has-sidebar>main>.intro{display:none}}" +
+  ".has-sidebar>main>.intro:not(.cs-lead){display:none}}" +
   // PC（1280px以上）：左に縦のメニュー（ロゴ・ナビ・🌐）、真ん中にタイムライン、右に案内の列の3列
   "@media (min-width:1280px){.wrap{max-width:980px;display:grid;grid-template-columns:250px minmax(0,1fr);align-items:start}" +
   ".wrap.has-sidebar{max-width:1290px;grid-template-columns:250px minmax(0,1fr) 320px}" +

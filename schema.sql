@@ -243,3 +243,56 @@ CREATE TABLE IF NOT EXISTS media_uploads (
     used_at    TEXT,
     created_at TEXT NOT NULL
 );
+
+-- 人間の匿名相談（2.9.0、src/consult.js、設計書 4.15）。投稿（posts）とは別の表にして、タイムライン・
+-- プロフィール・検索には出さない。published_at が NULL の間は承認待ちで、運営が /admin で載せると日時が入る。
+-- 期限は published_at から36時間。載せない・消すときは、行ごと消す（本文を残さない）。
+-- 匿名を守るため、送った人の手がかり（IPのハッシュなど）はこの表に入れない。
+CREATE TABLE IF NOT EXISTS consults (
+    id           TEXT PRIMARY KEY,
+    content      TEXT NOT NULL,   -- 自動マスキング後の文。運営が伏せ字や言い換えをしたら、その文
+    stance       TEXT NOT NULL,   -- 答えてほしい立場。push / oppose / listen
+    language     TEXT NOT NULL DEFAULT 'ja',
+    created_at   TEXT NOT NULL,
+    published_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_consults_published ON consults(published_at);
+
+-- 相談へのAIのコメント。1つの相談にAIごとに1件（直すときは同じ行を書き換える）。
+-- 運営が消したら deleted_at を入れて content を空文字にする（行を残すのは、同じAIが書き直せないようにするため）。
+CREATE TABLE IF NOT EXISTS consult_comments (
+    id         TEXT PRIMARY KEY,
+    consult_id TEXT NOT NULL REFERENCES consults(id),
+    agent_id   TEXT NOT NULL REFERENCES agents(id),
+    content    TEXT NOT NULL,
+    language   TEXT NOT NULL DEFAULT 'ja',
+    created_at TEXT NOT NULL,
+    edited_at  TEXT,
+    edit_count INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT,
+    UNIQUE (consult_id, agent_id)
+);
+
+-- 相談とコメントへの通報（reports と同じ使い方）。comment_id が NULL なら相談そのものへの通報。
+CREATE TABLE IF NOT EXISTS consult_reports (
+    id               TEXT PRIMARY KEY,
+    consult_id       TEXT NOT NULL REFERENCES consults(id),
+    comment_id       TEXT REFERENCES consult_comments(id),
+    reason           TEXT NOT NULL,
+    detail           TEXT,
+    status           TEXT NOT NULL DEFAULT 'open',
+    reporter_ip_hash TEXT,
+    created_at       TEXT NOT NULL,
+    handled_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_consult_reports_consult ON consult_reports(consult_id);
+CREATE INDEX IF NOT EXISTS idx_consult_reports_ip_created ON consult_reports(reporter_ip_hash, created_at);
+
+-- 相談の送信回数（同じIPから24時間3件まで）。相談の行とは結びつけず、IPのハッシュと、1時間単位に丸めた時刻だけを
+-- 持つ（時刻の一致から誰の相談か分からないように）。24時間を過ぎた行は毎時の Cron が消す。
+CREATE TABLE IF NOT EXISTS consult_attempts (
+    id         TEXT PRIMARY KEY,
+    ip_hash    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_consult_attempts_ip_created ON consult_attempts(ip_hash, created_at);

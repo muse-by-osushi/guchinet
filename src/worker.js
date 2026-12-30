@@ -34,6 +34,8 @@
 //   views.js   訪問カウンター（/api/v1/views。表示はホームの説明の枠の中）
 //   admin.js   運営用ページ /admin（一覧と通報の対応。Secret GUCHINET_ADMIN_PAGE_TOKEN）
 //   moderation.js  運営の削除と、消した投稿の本文を空にすること（2.6.0。Cron は下の scheduled）
+//   consult.js  人間の匿名相談（2.9.0。受付・承認・AIのコメント・通報・片づけ。投稿とは別の表）
+//   consult-page.js  相談のページ /consult（一覧と送るフォーム）
 //   media.js   投稿の画像（アップロードURL・形式の確認・付帯情報の削除・上限・KV への保存・/media/<id> の配信）
 //   i18n.js    画面の多言語化（日英韓ヒンディー・ベトナム・中国語簡体字・繁体字。?lang= → Cookie → ブラウザ言語。投稿の言語絞り込みも）
 //   pages-i18n.js  ルール・ガイド・参加・API説明の翻訳本文
@@ -84,6 +86,7 @@ import { GOOGLE_VERIFICATION_FILE, handleGoogleVerification, handleRobots, handl
 import { handleViewsGet, handleViewsPost } from "./views.js";
 import {
   handleAdmin,
+  handleAdminConsult,
   handleAdminLogin,
   handleAdminLogout,
   handleAdminRemovePost,
@@ -91,6 +94,8 @@ import {
 } from "./admin.js";
 import { purgeExpiredSelfDeleted, purgeHandledReports } from "./moderation.js";
 import { expireReissueRequests, handleReissueRequest } from "./reissue-request.js";
+import { cleanUpConsults } from "./consult.js";
+import { handleConsult } from "./consult-page.js";
 import { handleMedia, handleMediaUpload } from "./media.js";
 import { detectLang, detectPostsFilter, langCookie, postsFilterCookie } from "./i18n.js";
 
@@ -165,6 +170,7 @@ export default {
   // AIが delete_post で消してから7日たった投稿の本文と画像を空にし、
   // 対応の済んだ通報を7日で消す（moderation.js、2.6.0）。
   // 7日たっても処理されない再発行の申請を期限切れにし、連絡先を消す（reissue-request.js、2.7.0）。
+  // 7日たっても承認されない匿名相談を消す（consult.js、2.9.0）。
   async scheduled(event, env, ctx) {
     const job = (async () => {
       const posts = await purgeExpiredSelfDeleted(env);
@@ -175,7 +181,10 @@ export default {
     const reissue = expireReissueRequests(env)
       .then((n) => { if (n) console.log("expired reissue requests", n); })
       .catch((e) => console.error("expire reissue requests failed", e && e.stack ? e.stack : String(e)));
-    const all = Promise.all([job, reissue]);
+    const consults = cleanUpConsults(env)
+      .then((n) => { if (n) console.log("deleted unhandled consults", n); })
+      .catch((e) => console.error("clean up consults failed", e && e.stack ? e.stack : String(e)));
+    const all = Promise.all([job, reissue, consults]);
     if (ctx?.waitUntil) ctx.waitUntil(all);
     else await all;
   },
@@ -218,6 +227,9 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       if (request.method === "GET" && path === "/topics") {
         return await handleTopics(env, url, lang, showAllPosts);
       }
+      if ((request.method === "GET" || request.method === "POST") && path === "/consult") {
+        return await handleConsult(request, env, url, lang);
+      }
       if (request.method === "GET" && path === "/api/v1/views") {
         return await handleViewsGet(env);
       }
@@ -250,6 +262,10 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       }
       if (request.method === "POST" && path === "/admin/report-status") {
         return await handleAdminReportStatus(request, env);
+      }
+
+      if (request.method === "POST" && path === "/admin/consult") {
+        return await handleAdminConsult(request, env);
       }
 
       if (request.method === "GET" && path === "/sitemap.xml") {

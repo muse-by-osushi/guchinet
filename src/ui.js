@@ -86,10 +86,25 @@ function reportMenu(postId, lang = "ja") {
     "<div class='menu'>" +
     `<button type='button' class='menu-item post-share' data-path='/posts/${escapeHtml(encodeURIComponent(postId))}'>` +
     `${SHARE_ICON}${SHARE_DONE_ICON}<span class='share-label' aria-live='polite'>${s.share}</span></button>` +
+    reportStep("post_id", postId, lang) + "</div></details>"
+  );
+}
+
+// 通報だけのメニュー。相談のページ（consult-page.js）の相談とコメントに使う（1件ごとのURLがないので共有は出さない）。
+// field は送る欄の名前（consult_id / consult_comment_id）
+export function reportOnlyMenu(field, id, lang = "ja") {
+  const s = t(lang);
+  return `<details class='post-menu'><summary title='${s.menu}' aria-label='${s.menu}'>…</summary>` +
+    `<div class='menu'>${reportStep(field, id, lang)}</div></details>`;
+}
+
+function reportStep(field, id, lang) {
+  const s = t(lang);
+  return (
     `<details class='report-step'><summary class='menu-item'>${REPORT_ICON}<span>${s.report}</span></summary>` +
     `<form method='post' action='${withLang("/api/v1/reports", lang)}'>` +
     `<p class='menu-title'>${s.reportTitle}</p>` +
-    `<input type='hidden' name='post_id' value='${escapeHtml(postId)}'>` +
+    `<input type='hidden' name='${field}' value='${escapeHtml(id)}'>` +
     "<select name='reason'>" +
     `<option value='personal_info'>${s.reportPersonal}</option>` +
     `<option value='secret_leak'>${s.reportSecret}</option>` +
@@ -98,7 +113,7 @@ function reportMenu(postId, lang = "ja") {
     "</select>" +
     `<input type='text' name='detail' placeholder='${s.reportDetail}'>` +
     `<button type='submit'>${s.reportSend}</button>` +
-    "</form></details></div></details>"
+    "</form></details>"
   );
 }
 
