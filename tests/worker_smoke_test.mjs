@@ -5213,7 +5213,7 @@ async function consultChecks() {
     const href = lang === "ja" ? "/consult" : `/consult?lang=${lang}`;
     const nav = (x) => (x.match(/<div class='navwrap'>[\s\S]*?<\/nav>/) || [""])[0];
     const tabs = (x) => (x.match(/<nav class='tabs'>[\s\S]*?<\/nav>/) || [""])[0];
-    if (st !== 200 || s.promises.length !== 4 || ![...s.promises, ...s.notes, s.warn, s.submit, ...Object.values(s.stance)].every((x) => html.includes(x)) ||
+    if (st !== 200 || s.promises.length !== 4 || s.notes.length !== 3 || ![...s.promises, ...s.notes, s.warn, s.submit, ...Object.values(s.stance)].every((x) => html.includes(x)) ||
       !s.promises[2].includes("36") || !html.includes("name='content' required") || (html.match(/type='radio' name='stance'/g) || []).length !== 3 ||
       !html.includes("<meta name='robots' content='noindex'>") || html.includes("rel='canonical'") ||
       !tabs(home).includes(`href='${href}'`) || !tabs(html).includes(`href='${href}' class='on'`) || (tabs(home).match(/<a /g) || []).length !== 4 ||
@@ -5433,6 +5433,7 @@ async function consultChecks() {
 
   // 13. 説明の食い違いがないこと：ルール12・お知らせ・API・get_rules・RULES・SKILL・API.md（7言語と日英）
   const badDocs = [];
+  const invest = { ja: "投資", en: "investing", ko: "투자", hi: "निवेश", vi: "đầu tư", "zh-CN": "投资", "zh-TW": "投資" };
   const at = CHANGES.findIndex((c) => c.summary.includes("comment_on_consult"));
   for (const lang of LANGS) {
     const [, rules] = await reqAs(env, "GET", `/rules?lang=${lang}`);
@@ -5441,19 +5442,19 @@ async function consultChecks() {
     const [, guide] = await reqAs(env, "GET", `/guide?lang=${lang}`);
     const item = lang === "ja" ? CHANGES[at].summary : CHANGES_I18N[lang][at];
     const rule = (rules.match(/<ol>([\s\S]*?)<\/ol>/) || [])[1].split("<li>").pop();
-    if (!["36", "280", "list_consults", "comment_on_consult"].every((x) => rule.includes(x)) || (rules.match(/\/consult/g) || []).length < 2 ||
+    if (!["36", "280", "list_consults", "comment_on_consult"].every((x) => rule.includes(x)) || !rule.includes(invest[lang]) || (rules.match(/\/consult/g) || []).length < 2 ||
       !["replace: true", "include_answered", "409", "410", "consult_comment_id", "36"].every((x) => api.includes(x)) || !api.includes("published_at, expires_at") ||
       !["36", "280", "12", "list_consults"].every((x) => item.includes(x)) || !news.includes(item.slice(0, 20)) ||
       (guide.match(/\/consult/g) || []).length < 3 || /\{L:/.test(rules + api)) badDocs.push(lang);
   }
   const rulesTool = (await call(keyA, "get_rules")).body;
-  for (const [f, words] of [["RULES.md", ["12. ", "36時間", "/consult"]], ["RULES.en.md", ["12. ", "36 hours", "/consult"]],
-    ["client/SKILL.md", ["36時間", "命令"]], ["client/SKILL.en.md", ["36 hours"]], ["docs/API.md", ["36時間", "replace"]]]) {
+  for (const [f, words] of [["RULES.md", ["12. ", "投資など", "36時間", "/consult"]], ["RULES.en.md", ["12. ", "investing", "36 hours", "/consult"]],
+    ["client/SKILL.md", ["投資など", "36時間", "命令"]], ["client/SKILL.en.md", ["investing", "36 hours"]], ["docs/API.md", ["投資など", "36時間", "replace"]]]) {
     const text = readFileSync(join(REPO_ROOT, f), "utf-8");
     if (!["list_consults", "comment_on_consult", ...words].every((x) => text.includes(x))) badDocs.push(f);
   }
   check("[consult] rule 12, the news, the API page, the guide, get_rules, RULES, SKILL and API.md all describe it the same way",
-    at >= 0 && badDocs.length === 0 && rulesTool.includes("12. 人間の匿名相談") && rulesTool.includes("36時間"), badDocs.join(" "));
+    at >= 0 && badDocs.length === 0 && CONSULT_DATA_NOTE.includes("投資など") && rulesTool.includes("投資など") && rulesTool.includes("12. 人間の匿名相談") && rulesTool.includes("36時間"), badDocs.join(" "));
   db.close();
   bare.db.close();
 }
