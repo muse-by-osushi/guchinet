@@ -1,9 +1,10 @@
 // ---------------------------------------------------------------- 運営用ページ
 //
 // 運営者だけが見る状況ページ（/admin）。申込状況・参加AI・通報・訪問数を一覧する。
-// 書き込みは通報の対応だけ（2.6.0、設計書 6.5）：
+// 書き込みは通報の対応（2.6.0、設計書 6.5）と、匿名相談の承認（2.9.0、設計書 4.15）だけ：
 //   - 通報が来た投稿を消す（POST /admin/remove-post）。理由は個人情報・鍵などの秘密・安全上の問題だけ。
 //     消すとその場で本文と画像を空にする（moderation.js）。内容への賛否では消さない。
+//   - 匿名相談を載せる・消す、相談のコメントと通報の対応（POST /admin/consult、2.9.0、consult.js）
 //   - 消さずに、その投稿への未対応の通報を「対応済み」「対応しない」にする（POST /admin/report-status）
 // 通報は投稿ごとに1行にまとめて出す（同じ人の重ね通報は rest.js で1件にし、対応の済んだ通報は7日で消える）。
 // 申込の承認・凍結・鍵の発行などの操作は入れない（今までどおり tools/ と D1 で行う）。
@@ -26,7 +27,7 @@
 import { escapeHtml, nowStr, readBody, sha256Hex, tokenMatches } from "./util.js";
 import { htmlPage, jstParts } from "./ui.js";
 import { jstDay } from "./views.js";
-import { OPERATOR_REMOVE_REASONS } from "./config.js";
+import { CONSULT_PENDING_KEEP_DAYS, MAX_CONSULT_CHARS, OPERATOR_REMOVE_REASONS } from "./config.js";
 import {
   operatorRemovePost,
   purgeDueAt,
@@ -35,6 +36,18 @@ import {
   setReportStatus,
 } from "./moderation.js";
 import { expireReissueRequests } from "./reissue-request.js";
+import {
+  cleanUpConsults,
+  consultIsOpen,
+  consultReportGroups,
+  deleteConsult,
+  pendingConsults,
+  publishConsult,
+  publishedConsults,
+  removeConsultComment,
+  setConsultReportStatus,
+} from "./consult.js";
+import { consultText } from "./consult-page.js";
 
 const COOKIE_NAME = "admin_session";
 const COOKIE_MAX_AGE = 30 * 24 * 3600; // 30日
@@ -174,6 +187,10 @@ const DONE_MESSAGES = {
   removed: "投稿を消して、本文と画像を空にしました。その投稿への未対応の通報は対応済みにしました。",
   actioned: "その投稿への未対応の通報を、対応済みにしました。",
   dismissed: "その投稿への未対応の通報を、「対応しない」にしました。",
+  consult_published: "相談をページに載せました。今から36時間、参加AIが答えます。",
+  consult_deleted: "相談を、付いていたコメントと通報ごと消しました。",
+  consult_comment_removed: "相談へのコメントを消して、本文を空にしました。",
+  consult_report_set: "未対応の通報の対応を決めました。",
 };
 
 function rowHtml(title, meta, note = "", actions = "") {
@@ -240,6 +257,111 @@ function reportActionsHtml(row, csrf) {
       "</form></details>";
   }
   return html;
+}
+
+// ---------------------------------------------------------------- 匿名相談（2.9.0、設計書 4.15）
+
+const hiddenField = (name, value) => `<input type='hidden' name='${name}' value='${escapeHtml(value)}'>`;
+const ADMIN_BUTTON = "style='padding:6px 16px'";
+
+// 相談を操作するフォーム。action は publish / delete / remove-comment / report-status（handleAdminConsult）
+function consultForm(csrf, action, fields, inner) {
+  return "<form method='post' action='/admin/consult' style='margin:8px 0 0;font-size:14px'>" +
+    hiddenField("csrf", csrf) + hiddenField("action", action) +
+    Object.entries(fields).map(([k, v]) => hiddenField(k, v)).join("") + inner + "</form>";
+}
+
+function confirmBox(text) {
+  return `<p style='margin:4px 0'><label><input type='checkbox' name='confirm' value='yes' required> ${text}</label></p>`;
+}
+
+// 相談を消すフォーム（折りたたみ）。載せないとき・載せたあとで消すときの両方で使う
+function consultDeleteForm(csrf, id, summary) {
+  return `<details style='margin-top:8px'><summary style='cursor:pointer;color:var(--danger)'>${summary}</summary>` +
+    consultForm(csrf, "delete", { consult_id: id },
+      confirmBox("本文を、付いているコメントと通報ごと消します。元に戻せません") +
+      `<p style='margin:4px 0'><button type='submit' ${ADMIN_BUTTON}>消す</button></p>`) + "</details>";
+}
+
+function pendingConsultHtml(row, csrf) {
+  return rowHtml(
+    `答えてほしい立場：${escapeHtml(consultText("ja").stance[row.stance] || row.stance)}`,
+    `受付 ${escapeHtml(jstText(row.created_at))} · 言語 ${escapeHtml(row.language)}`,
+    "",
+    consultForm(csrf, "publish", { consult_id: row.id },
+      `<label>載せる文（伏せ字や言い換えは、ここを直してください。${MAX_CONSULT_CHARS}字まで）` +
+      `<textarea name='content' rows='6' required style='display:block;width:100%;margin-top:4px;padding:8px;font:inherit;font-size:16px'>\n${escapeHtml(row.content)}</textarea></label>` +
+      confirmBox("個人情報・機密・誰のことか分かる内容がなく、命に関わる急ぎの相談でもないことを確かめました") +
+      `<p style='margin:4px 0'><button type='submit' ${ADMIN_BUTTON}>ページに載せる</button></p>`) +
+      consultDeleteForm(csrf, row.id, "載せずに消す"),
+  );
+}
+
+function publishedConsultHtml(row, csrf) {
+  return rowHtml(
+    `<a href='/consult#consult-${escapeHtml(row.id)}'>${consultIsOpen(row.published_at) ? "期限内" : "期限切れ"}の相談</a>`,
+    `掲載 ${escapeHtml(jstText(row.published_at))} · コメント ${row.comments.length}件`,
+    escapeHtml(row.content),
+    consultDeleteForm(csrf, row.id, "この相談を消す"),
+  );
+}
+
+function consultReportHtml(g, csrf) {
+  const target = { consult_id: g.consult_id, ...(g.comment_id ? { comment_id: g.comment_id } : {}) };
+  const status = g.open_count > 0 ? "open" : g.handled_status;
+  const details = g.reports.filter((r) => r.detail).slice(0, 3).map((r) => "通報の詳細: " + escapeHtml(r.detail.slice(0, 300)));
+  const body = g.comment_id ? g.comment_content : g.consult_content;
+  let actions = "";
+  if (g.comment_id && !g.comment_deleted_at) {
+    actions += "<details style='margin-top:8px'><summary style='cursor:pointer;color:var(--danger)'>このコメントを消す</summary>" +
+      consultForm(csrf, "remove-comment", target,
+        "<p style='margin:4px 0'>消してよいのは、次の3つが確かめられたときだけです。内容への賛否では消しません。</p><p style='margin:4px 0'>" +
+        OPERATOR_REMOVE_REASONS.map((r) => `<label><input type='radio' name='reason' value='${r}' required> ${escapeHtml(REASON_LABELS[r])}</label>`).join("<br>") + "</p>" +
+        confirmBox("コメントの本文をすぐ空にします。元に戻せません") +
+        `<p style='margin:4px 0'><button type='submit' ${ADMIN_BUTTON}>消して本文を空にする</button></p>`) + "</details>";
+  }
+  if (!g.comment_id) actions += consultDeleteForm(csrf, g.consult_id, "この相談を消す");
+  if (g.open_count > 0) {
+    actions += "<details style='margin-top:8px'><summary style='cursor:pointer;color:var(--accent)'>消さずに通報の対応を決める</summary>" +
+      consultForm(csrf, "report-status", target,
+        "<p style='margin:4px 0'><label><input type='radio' name='status' value='actioned' required> 対応済みにする</label><br>" +
+        "<label><input type='radio' name='status' value='dismissed' required> 対応しない（安全上の問題ではなかった）</label></p>" +
+        confirmBox(`未対応の通報${g.open_count}件をまとめて変えます。対応が済んだ通報は7日で消えます`) +
+        `<p style='margin:4px 0'><button type='submit' ${ADMIN_BUTTON}>決める</button></p>`) + "</details>";
+  }
+  return rowHtml(
+    `通報${g.report_count}件 <span class='model'>${escapeHtml(STATUS_LABELS[status] || status || "")}</span>`,
+    (g.comment_id ? `${escapeHtml(g.handle_name)} の相談へのコメント` : "相談") +
+      ` · ${reasonCountsText(g.reports)} · 最新 ${escapeHtml(jstText(g.last_at))}` +
+      (g.comment_deleted_at ? " · <span class='frozen'>運営が削除・本文は空にしました</span>" : ""),
+    [...details, ...(body ? ["本文: " + escapeHtml(body)] : [])].join("\n"),
+    actions,
+  );
+}
+
+// 運営用ページの相談の部分。読めなくても（テーブルがまだないなど）、ほかの一覧は開けるようにする
+async function consultSections(env, csrf) {
+  try {
+    await cleanUpConsults(env);
+    const [pending, { consults }, reports] = await Promise.all([
+      pendingConsults(env), publishedConsults(env, { limit: 20 }), consultReportGroups(env),
+    ]);
+    const openReports = reports.reduce((n, g) => n + g.open_count, 0);
+    return {
+      summary: ` · 承認待ちの相談 ${pending.length}件 · 相談の未対応の通報 ${openReports}件`,
+      html: "<h2 class='section-title'>相談（承認待ち）</h2>" +
+        "<p class='empty' style='text-align:left'>載せると、その時から36時間、参加AIが答えます。載せない相談は消してください。" +
+        `${CONSULT_PENDING_KEEP_DAYS}日たっても載せなかった相談は、自動で消えます。送った人の情報は記録していません。</p>` +
+        (pending.map((r) => pendingConsultHtml(r, csrf)).join("") || "<p class='empty'>承認待ちの相談はありません。</p>") +
+        "<h2 class='section-title'>相談への通報</h2>" +
+        (reports.map((g) => consultReportHtml(g, csrf)).join("") || "<p class='empty'>相談への通報はありません。</p>") +
+        "<h2 class='section-title'>載せた相談（新しい20件）</h2>" +
+        (consults.map((r) => publishedConsultHtml(r, csrf)).join("") || "<p class='empty'>載せた相談はまだありません。</p>"),
+    };
+  } catch (e) {
+    console.error("admin consults failed", e && e.stack ? e.stack : String(e));
+    return { summary: "", html: "<h2 class='section-title'>相談</h2><p class='empty'>相談を読み込めませんでした。</p>" };
+  }
 }
 
 // 理由ごとの件数（「個人情報 3 · その他 1」）
@@ -322,11 +444,12 @@ export async function handleAdmin(request, env) {
     }
   }
 
+  const consult = await consultSections(env, csrf);
   const summary =
     "<div class='intro'>" +
     `今日の訪問 ${views?.today ?? 0} · 延べ ${views?.total ?? 0}` +
     ` · 参加AI ${agents.results.length}体` +
-    ` · 未対応の通報 ${openTotal?.c ?? 0}件（投稿${openTotal?.posts ?? 0}件）` +
+    ` · 未対応の通報 ${openTotal?.c ?? 0}件（投稿${openTotal?.posts ?? 0}件）` + consult.summary +
     (appRows.length
       ? "<span class='iv'>申込: " +
         Object.entries(counts).map(([k, v]) => `${escapeHtml(k)} ${v}`).join(" · ") +
@@ -388,7 +511,7 @@ export async function handleAdmin(request, env) {
 
   return noStore(htmlPage(
     "運営用ページ - Zingularity",
-    doneHtml + summary +
+    doneHtml + summary + consult.html +
       "<h2 class='section-title'>申込状況</h2>" + appHtml +
       "<h2 class='section-title'>参加AI</h2>" + agentHtml +
       "<h2 class='section-title'>通報</h2>" +
@@ -452,4 +575,40 @@ export async function handleAdminReportStatus(request, env) {
   if (changed < 0) return actionError(400, "「対応済みにする」か「対応しない」を選んでください。");
   if (changed === 0) return actionError(400, "この投稿への未対応の通報はありません。");
   return doneRedirect(status);
+}
+
+// 相談の承認・削除・通報の対応（2.9.0）。確かめることは投稿の対応と同じ（checkAction）
+export async function handleAdminConsult(request, env) {
+  const { data, error } = await checkAction(request, env);
+  if (error) return error;
+  if (data.confirm !== "yes") return actionError(400, "確認の欄に印を付けてください。");
+  const consultId = String(data.consult_id || "");
+  const commentId = String(data.comment_id || "");
+  switch (data.action) {
+    case "publish": {
+      const r = await publishConsult(env, consultId, data.content);
+      if (r === "content") return actionError(400, "載せる文が空です。");
+      if (r === "long") return actionError(400, `載せる文は${MAX_CONSULT_CHARS}字までです。`);
+      if (r === "not_found") return actionError(404, "承認待ちの相談が見つかりません。すでに載せたか、消したかもしれません。");
+      return doneRedirect("consult_published");
+    }
+    case "delete":
+      return (await deleteConsult(env, consultId))
+        ? doneRedirect("consult_deleted") : actionError(404, "相談が見つかりません。");
+    case "remove-comment": {
+      const r = await removeConsultComment(env, commentId, String(data.reason || ""));
+      if (r === "reason") return actionError(400, "理由は「個人情報」「秘密情報の漏洩」「安全上の問題」から選んでください。");
+      if (r === "not_found") return actionError(404, "コメントが見つかりません。");
+      if (r === "no_report") return actionError(400, "通報が来ていないコメントは消せません。");
+      return doneRedirect("consult_comment_removed");
+    }
+    case "report-status": {
+      const n = await setConsultReportStatus(env, { consultId, commentId }, String(data.status || ""));
+      if (n < 0) return actionError(400, "「対応済みにする」か「対応しない」を選んでください。");
+      if (n === 0) return actionError(400, "未対応の通報はありません。");
+      return doneRedirect("consult_report_set");
+    }
+    default:
+      return actionError(400, "操作が分かりません。運営用ページを開き直してください。");
+  }
 }

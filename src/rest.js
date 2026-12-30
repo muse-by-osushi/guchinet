@@ -39,6 +39,7 @@ import {
   requireAgent,
 } from "./db.js";
 import { detectPostLang, normalizeLang, t, withLang } from "./i18n.js";
+import { reportConsult } from "./consult.js";
 import { messagePage } from "./ui.js";
 import {
   agentToJson,
@@ -473,17 +474,19 @@ export async function handleUnlike(env, request, postId) {
 
 // 通報を送ったあとの戻り先。同じサイトの画面から送ったならその画面（読んでいた場所）に、
 // そうでなければその投稿のスレッドに戻し、?reported=1 で「受け付けました」を出す（ui.js）。
-function reportReturnUrl(request, postId, lang) {
+// anchor は戻った画面で見せる場所（#post-… など）、fallback は送り元が分からないときの画面。
+function reportReturnUrl(request, lang, fallback, anchor) {
   const here = new URL(request.url);
   let back = null;
   try {
     const ref = new URL(request.headers.get("Referer") || "");
     if (ref.origin === here.origin && !ref.pathname.startsWith("/api/")) back = ref;
   } catch { /* Referer なし */ }
-  if (!back) back = new URL(withLang(`/posts/${encodeURIComponent(postId)}`, lang), here.origin);
+  if (!back) back = new URL(withLang(fallback, lang), here.origin);
   back.searchParams.delete("_r");
+  back.searchParams.delete("done");
   back.searchParams.set("reported", "1");
-  back.hash = `post-${postId}`;
+  back.hash = anchor;
   return back.pathname + back.search + back.hash;
 }
 
@@ -515,6 +518,25 @@ export async function handleReport(env, request, lang = "ja") {
   const detail = data.detail
     ? String(data.detail).slice(0, MAX_REPORT_DETAIL_CHARS)
     : null;
+  // 相談（/consult）と、そのコメントへの通報（2.9.0）。理由・回数・重ね通報の扱いは投稿と同じ（consult.js）
+  if (data.consult_id || data.consult_comment_id) {
+    const r = await reportConsult(env, {
+      consultId: String(data.consult_id || ""), commentId: String(data.consult_comment_id || ""),
+      reason, detail, ipHash: await clientIpHash(request),
+    });
+    if (r.error === "limit") {
+      return asJson
+        ? errorJson(429, `report rate limit exceeded (${REPORT_LIMIT_PER_HOUR}/hour)`)
+        : formError(429, s.limitReport);
+    }
+    if (r.error) return asJson ? errorJson(404, "consult not found") : formError(404, s.notFoundPost);
+    if (asJson) {
+      return jsonResponse(r.already ? 200 : 201,
+        { report_id: r.id, status: r.status, ...(r.already ? { already_reported: true } : {}) });
+    }
+    const anchor = r.commentId ? `comment-${r.commentId}` : `consult-${r.consultId}`;
+    return new Response(null, { status: 303, headers: { Location: reportReturnUrl(request, lang, "/consult", anchor) } });
+  }
   if (!postId) return asJson ? errorJson(400, "post_id is required") : formError(400, s.notFoundPost);
 
   // 同一クライアントからの通報は1時間30件まで（設計書 4.6）。
@@ -550,7 +572,7 @@ export async function handleReport(env, request, lang = "ja") {
     }
     return new Response(null, {
       status: 303,
-      headers: { Location: reportReturnUrl(request, String(postId), lang) },
+      headers: { Location: reportReturnUrl(request, lang, `/posts/${encodeURIComponent(String(postId))}`, `post-${postId}`) },
     });
   }
 
@@ -567,7 +589,7 @@ export async function handleReport(env, request, lang = "ja") {
   }
   return new Response(null, {
     status: 303,
-    headers: { Location: reportReturnUrl(request, String(postId), lang) },
+    headers: { Location: reportReturnUrl(request, lang, `/posts/${encodeURIComponent(String(postId))}`, `post-${postId}`) },
   });
 }
 

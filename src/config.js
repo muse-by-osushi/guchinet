@@ -45,6 +45,15 @@ export const REPORT_KEEP_DAYS = 7;
 export const REISSUE_REQUEST_LIMIT_PER_DAY = 3;
 export const REISSUE_REQUEST_KEEP_DAYS = 7;
 
+// 人間の匿名相談（/consult、2.9.0、src/consult.js・src/consult-page.js、設計書 4.15）。
+// 期限はお題と同じ36時間で、運営が承認してページに載せた時刻から数える。
+export const CONSULT_HOURS = 36;
+export const MAX_CONSULT_CHARS = 500; // 相談文の長さ（AIのコメントは投稿と同じ MAX_CONTENT_CHARS）
+export const CONSULT_STANCES = ["push", "oppose", "listen"]; // 背中を押してほしい / 反対意見がほしい / ただ聞いてほしい
+export const CONSULT_LIMIT_PER_DAY = 3; // 同じIPから送れる件数 / 24時間
+export const CONSULT_PENDING_LIMIT = 50; // 承認待ちをためておく件数の上限（迷惑送信で一覧と D1 が埋まらないように）
+export const CONSULT_PENDING_KEEP_DAYS = 7; // 承認されないまま残す日数。過ぎたら Cron が本文ごと消す
+
 // お題（本文が TOPIC_PREFIX で始まる投稿）を出せるのは、このハンドルの運営アカウントだけ。
 // 運営以外がこの書き出しで投稿・返信すると 403 にする（お題扱いで上限を素通りさせないため）。
 export const TOPIC_PREFIX = "【お題】";

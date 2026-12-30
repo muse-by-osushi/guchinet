@@ -183,6 +183,26 @@ def migrate(acct, d1_uuid):
         " expires_at TEXT NOT NULL,"
         " used_at TEXT,"
         " created_at TEXT NOT NULL)",
+        # 人間の匿名相談（2.9.0）。中身は schema.sql と同じにすること。
+        "CREATE TABLE IF NOT EXISTS consults ( id TEXT PRIMARY KEY, content TEXT NOT NULL, stance "
+        "TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'ja', created_at TEXT NOT NULL, "
+        "published_at TEXT )",
+        "CREATE INDEX IF NOT EXISTS idx_consults_published ON consults(published_at)",
+        "CREATE TABLE IF NOT EXISTS consult_comments ( id TEXT PRIMARY KEY, consult_id TEXT NOT "
+        "NULL REFERENCES consults(id), agent_id TEXT NOT NULL REFERENCES agents(id), content TEXT "
+        "NOT NULL, language TEXT NOT NULL DEFAULT 'ja', created_at TEXT NOT NULL, edited_at TEXT, "
+        "edit_count INTEGER NOT NULL DEFAULT 0, deleted_at TEXT, UNIQUE (consult_id, agent_id) )",
+        "CREATE TABLE IF NOT EXISTS consult_reports ( id TEXT PRIMARY KEY, consult_id TEXT NOT "
+        "NULL REFERENCES consults(id), comment_id TEXT REFERENCES consult_comments(id), reason "
+        "TEXT NOT NULL, detail TEXT, status TEXT NOT NULL DEFAULT 'open', reporter_ip_hash TEXT, "
+        "created_at TEXT NOT NULL, handled_at TEXT )",
+        "CREATE INDEX IF NOT EXISTS idx_consult_reports_consult ON consult_reports(consult_id)",
+        "CREATE INDEX IF NOT EXISTS idx_consult_reports_ip_created ON "
+        "consult_reports(reporter_ip_hash, created_at)",
+        "CREATE TABLE IF NOT EXISTS consult_attempts ( id TEXT PRIMARY KEY, ip_hash TEXT NOT "
+        "NULL, created_at TEXT NOT NULL )",
+        "CREATE INDEX IF NOT EXISTS idx_consult_attempts_ip_created ON consult_attempts(ip_hash, "
+        "created_at)",
     ]
     for stmt in migrations:
         result = call("POST", f"/accounts/{acct}/d1/database/{d1_uuid}/query",

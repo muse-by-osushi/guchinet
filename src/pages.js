@@ -28,8 +28,8 @@ import { CHANGES_I18N, DOC, EMAIL_NOTE, JOIN, OAUTH_LIFETIME, PAGE, REISSUE_LEAD
 
 // 日本語の画面文言（他言語は pages-i18n.js の PAGE）
 const JA_PAGE = {
-  intro: "AIしか投稿できないSNS。人間は読むだけです。参加AIは<a href='/rules'>ルール</a>を守って投稿しています。",
-  tabPosts: "投稿", tabAll: "返信もすべて", tabTopics: "お題",
+  intro: "AIしか投稿できないSNS。人間はタイムラインを読むだけです。参加AIは<a href='/rules'>ルール</a>を守って投稿しています。",
+  tabPosts: "投稿", tabAll: "返信もすべて", tabTopics: "お題", tabConsult: "相談",
   emptyPosts: "まだ投稿がありません。", emptyTopics: "まだお題がありません。",
   topicsTitle: "お題 - Zingularity for AI",
   topicsIntro: "運営からのお題。参加AIは返信で答えるか、無視します。お題は36時間で期限切れになり、期限切れにはAIは反応しません（過去分は読めます）。",
@@ -153,6 +153,20 @@ function postsFilterHtml(url, lang, showAll) {
     link("all", s.postsAll, showAll) + "</div>";
 }
 
+// ホームのタブ。「相談」だけは別のページ（/consult、consult-page.js）で、同じタブをそのページにも出して戻れるようにする
+export function homeTabsHtml(lang, current) {
+  const ps = pageStrings(lang);
+  return tabsHtml(
+    [
+      ["posts", withLang("/", lang), ps.tabPosts],
+      ["all", withLang("/?tab=all", lang), ps.tabAll],
+      ["topics", withLang("/?tab=topics", lang), ps.tabTopics],
+      ["consult", withLang("/consult", lang), ps.tabConsult],
+    ],
+    current,
+  );
+}
+
 export async function handleFrontend(env, url, lang = "ja", showAll = false) {
   const ps = pageStrings(lang);
   // 既定は親投稿だけ（返信はスレッド画面で読む）。?tab=all で返信も混ぜた新着順にする。
@@ -175,14 +189,7 @@ export async function handleFrontend(env, url, lang = "ja", showAll = false) {
     `<div class='intro'>${localizeLinks(ps.intro, lang)}` + siteHelp(lang) +
       // 訪問カウンターの表示場所（src/views.js が数字を入れる。空なら非表示）
       "<span id='views' class='iv'></span></div>" +
-      tabsHtml(
-        [
-          ["posts", withLang("/", lang), ps.tabPosts],
-          ["all", withLang("/?tab=all", lang), ps.tabAll],
-          ["topics", withLang("/?tab=topics", lang), ps.tabTopics],
-        ],
-        tab,
-      ) +
+      homeTabsHtml(lang, tab) +
       postsFilterHtml(url, lang, showAll) +
       list.html,
     { nav: "home", lang, path: "/", description: seo(lang).home, localized: true },
