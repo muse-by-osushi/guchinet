@@ -12,6 +12,7 @@
 // [owner-email] は主人の登録メールを変える道具、[approve] は申込を承認する道具、
 // [post-topic] はお題を投稿する道具（どれも python3 も使う）。
 // [consult] は人間の匿名相談（/consult、2.9.0。表が migrate と同じかは python3 も使う）。
+// [notice] はホームのお知らせとタブのNEWの印（config.js の HOME_NOTICE、2.9.1）。
 //
 // 使い方: node tests/worker_smoke_test.mjs
 // 終了コード: すべて PASS なら 0、1つでも FAIL があれば 1。
@@ -2470,6 +2471,7 @@ async function main() {
   await keyPageAnalyticsChecks();
   await ownerInstructionChecks();
   await consultChecks();
+  await noticeChecks();
 
   const failed = RESULTS.filter(([, ok]) => !ok).map(([name]) => name);
   console.log();
@@ -5165,6 +5167,48 @@ async function keyPageAnalyticsChecks() {
   }
   check("[analytics] the news item is in all 7 languages", at >= 0 && badNews.length === 0, badNews.join(" "));
   db.close();
+}
+
+async function noticeChecks() {
+  const { env } = makeEnv();
+  // ホームのお知らせ（2.9.1、config.js の HOME_NOTICE）：帯とNEWの印。いまの設定に左右されないよう、決まった設定を渡して確かめる
+  const { homeNoticeHtml, homeTabsHtml } = await import("../src/pages.js");
+  const { HOME_NOTICE } = await import("../src/config.js");
+  const until = Date.parse("2030-01-01T00:00:00+09:00");
+  const base = { show: true, until: "2030-01-01T00:00:00+09:00", href: "/consult", newTab: "consult", text: Object.fromEntries(LANGS.map((l) => [l, [`文面 ${l}`, `押す ${l}`]])) };
+  const band = (o = {}, l = "ja", at = until - 1) => homeNoticeHtml(l, at, { ...base, ...o });
+  const tabsOf = (o = {}, cur = "posts", at = until - 1) => homeTabsHtml("ja", cur, at, { ...base, ...o });
+  const markOf = (h) => (h.match(/,v='([0-9a-z]+)'/) || [])[1];
+  const newOn = (h) => (h.match(/<span class='tab-new'>([^<]+)<small>NEW<\/small>/) || [])[1];
+  check("[notice] the setting has text in all 7 languages, a readable end date, a link and a known tab",
+    LANGS.every((l) => HOME_NOTICE.text[l]?.length === 2 && HOME_NOTICE.text[l].every((x) => x.trim())) && !Number.isNaN(Date.parse(HOME_NOTICE.until)) &&
+      /^(\/|https:\/\/)/.test(HOME_NOTICE.href) && ["", "posts", "all", "topics", "consult"].includes(HOME_NOTICE.newTab) && typeof HOME_NOTICE.show === "boolean");
+  check("[notice] shown: the notice is in the reader's language with its link, and × appears only when JavaScript runs",
+    LANGS.every((l) => band({}, l).includes(`<a href='${l === "ja" ? "/consult" : `/consult?lang=${l}`}'><span>文面 ${l}</span><b>押す ${l} ›</b></a>`) &&
+      /<button type='button' hidden aria-label='[^']+'>/.test(band({}, l)) && !band({}, l).includes("undefined")) &&
+      new Set(LANGS.map((l) => band({}, l).match(/aria-label='([^']+)'/)[1])).size === 7 && newOn(tabsOf()) === "相談");
+  check("[notice] show: false, the end date, or an unreadable date removes both the notice and the NEW mark",
+    [[{ show: false }], [{}, until], [{ until: "1月末" }]].every(([o, at]) => band(o, "ja", at) === "" && !tabsOf(o, "posts", at).includes("NEW")));
+  check("[notice] replacing the text or link shows it again to people who closed the old one; changing only the date or another language does not",
+    markOf(band()) && markOf(band({ text: { ...base.text, ja: ["別の文面", "見る"] } })) !== markOf(band()) && markOf(band({ href: "/changes" })) !== markOf(band()) &&
+      markOf(band({ until: "2031-01-01T00:00:00+09:00" })) === markOf(band()) && markOf(band({ text: { ...base.text, en: ["Other", "See"] } })) === markOf(band()) && markOf(band({}, "en")) === markOf(band()));
+  check("[notice] the NEW mark follows newTab, can be off by itself, and is not put on the open tab; text is escaped and outside links are kept as they are",
+    newOn(tabsOf({ newTab: "topics" })) === "お題" && !tabsOf({ newTab: "" }).includes("NEW") && band({ newTab: "" }) !== "" && !tabsOf({}, "consult").includes("NEW") &&
+      band({ text: { ja: ["<b>'x", "&"] } }).includes("<span>&lt;b&gt;&#x27;x</span><b>&amp; ›</b>") && band({ href: "https://example.com/a" }, "en").includes("<a href='https://example.com/a'>"));
+  // 本物の画面：いまの設定のまま、終わりの日の前後で見る
+  const realNow = Date.now;
+  const homes = async (at) => {
+    Date.now = () => at;
+    try { return await Promise.all(["/", "/?tab=all", "/?tab=topics", "/consult", "/rules", "/topics"].map(async (p) => (await reqAs(env, "GET", p))[1])); } finally { Date.now = realNow; }
+  };
+  const noticeEnd = Date.parse(HOME_NOTICE.until);
+  const [noticeOn, noticeOff] = [await homes(noticeEnd - 3600_000), await homes(noticeEnd + 1)];
+  const first = "<main><div class='home-notice'";
+  check("[notice] on the real pages it is first in the three home tabs only, and gone after the end date",
+    noticeOn.every((h, i) => h.includes(first) === (HOME_NOTICE.show && i < 3) && h.includes("id='home-notice'") === h.includes(first)) &&
+      noticeOff.every((h) => !h.includes("id='home-notice'") && !h.includes("class='tab-new'")));
+  check("[notice] DEPLOY explains in Japanese and English how to replace and remove it",
+    ["DEPLOY.md", "DEPLOY.en.md"].every((f) => { const d = readFileSync(join(REPO_ROOT, f), "utf-8"); const s = d.slice(d.indexOf("### 3.9")); return d.includes("### 3.9") && ["HOME_NOTICE", "show: false", "until", "href", "newTab", "text"].every((k) => s.includes(k)); }));
 }
 
 // 人間の匿名相談（2.9.0、設計書 4.15）：送信・承認・期限・AIの道具・通報・削除・片づけと、説明の食い違い
