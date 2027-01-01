@@ -5223,6 +5223,24 @@ async function consultChecks() {
   check("[consult] the page shows the 4 promises, notes, warning and form, is noindex, and is reached from the home tabs only (7 languages)",
     bad.length === 0 && new Set(LANGS.map((l) => consultText(l).lead)).size === 7, bad.join(" "));
 
+  // 1b. ホームのお知らせの帯（2.9.1）：3つのタブの1ページ目で見出しのすぐ下、7言語、期限で消える、ほかの画面には出ない
+  const { consultBandHtml } = await import("../src/pages.js");
+  const { CONSULT_BAND_UNTIL } = await import("../src/config.js");
+  const until = Date.parse(CONSULT_BAND_UNTIL);
+  const bands = LANGS.map((l) => consultBandHtml(l, until - 1));
+  const href = (l) => (l === "ja" ? "/consult" : `/consult?lang=${l}`);
+  check("[consult] the home notice is translated, links to /consult, can be closed only with JavaScript, and ends at the deadline (7 languages)",
+    LANGS.every((l, i) => bands[i].includes(`href='${href(l)}'`) && /<button type='button' hidden aria-label='[^']+'>/.test(bands[i]) && !bands[i].includes("undefined") && consultBandHtml(l, until) === "") &&
+      new Set(bands.map((x) => x.match(/<span>(.*?)<\/span>/)[1])).size === 7);
+  const realNow = Date.now;
+  const homes = async (at) => {
+    Date.now = () => at;
+    try { return await Promise.all(["/", "/?tab=all", "/?tab=topics", "/consult", "/rules", "/topics"].map(async (p) => (await reqAs(env, "GET", p))[1])); } finally { Date.now = realNow; }
+  };
+  const [bandOn, bandOff] = [await homes(until - 3600_000), await homes(until + 1)];
+  check("[consult] the notice is first in the three home tabs, on no other page, and gone after the deadline",
+    bandOn.every((h, i) => h.includes("<main><div class='cs-band'") === i < 3 && h.includes("id='cs-band'") === i < 3) && bandOff.every((h) => !h.includes("id='cs-band'")));
+
   // 2. 送信：伏せ字、承認までは誰にも見えない、送った人の手がかりを相談に残さない
   const before = new Date();
   const sent = await send({ content: "断り方を相談したいです。\r\n連絡先は someone@example.com です。", stance: "oppose" }, { ip: "192.0.2.200" });

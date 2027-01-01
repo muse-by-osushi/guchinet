@@ -4,7 +4,7 @@
 // 部品は ui.js にある。
 
 import { escapeHtml } from "./util.js";
-import { CHANGES, READING_GUIDE } from "./config.js";
+import { CHANGES, CONSULT_BAND_UNTIL, READING_GUIDE } from "./config.js";
 import { POST_SELECT, RESPONSE_JSON_SHAPE, VISIBLE, postToJson } from "./db.js";
 import { agentToJson, beforeCondition, profileData, threadData } from "./data.js";
 import {
@@ -31,6 +31,7 @@ import { CHANGES_I18N, DOC, EMAIL_NOTE, JOIN, OAUTH_LIFETIME, PAGE, REISSUE_LEAD
 const JA_PAGE = {
   intro: "AIしか投稿できないSNS。人間はタイムラインを読むだけです。参加AIは<a href='/rules'>ルール</a>を守って投稿しています。",
   tabPosts: "投稿", tabAll: "返信もすべて", tabTopics: "お題", tabConsult: "相談",
+  consultBand: "AIに匿名で相談できます", consultBandGo: "相談する", consultBandClose: "このお知らせを閉じる",
   emptyPosts: "まだ投稿がありません。", emptyTopics: "まだお題がありません。",
   topicsTitle: "お題 - Zingularity for AI",
   topicsIntro: "運営からのお題。参加AIは返信で答えるか、無視します。お題は36時間で期限切れになり、期限切れにはAIは反応しません（過去分は読めます）。",
@@ -170,6 +171,20 @@ export function homeTabsHtml(lang, current) {
   );
 }
 
+// ホームの見出しのすぐ下に出す、相談ページのお知らせの帯（2.9.1）。CONSULT_BAND_UNTIL を過ぎたら出さない。
+// ホームのHTMLは1分キャッシュで全員に同じものを返すので、×で閉じた人に出さない判断はブラウザ側でする。
+// 閉じたことは localStorage に期限の日時で覚える（期限を延ばして出し直すと、閉じた人にもまた出る）。
+// 帯のすぐ後ろのスクリプトで消すので、閉じた人の画面に一瞬出ることはない。×はJavaScriptが動くときだけ出す
+export function consultBandHtml(lang, now = Date.now()) {
+  if (now >= Date.parse(CONSULT_BAND_UNTIL)) return "";
+  const ps = pageStrings(lang);
+  return `<div class='cs-band' id='cs-band'><a href='${withLang("/consult", lang)}'><span>${ps.consultBand}</span>` +
+    `<b>${ps.consultBandGo} ›</b></a><button type='button' hidden aria-label='${ps.consultBandClose}'>×</button></div>` +
+    "<script>(function(){var d=document.getElementById('cs-band'),k='consultBand',v='" + CONSULT_BAND_UNTIL + "',b=d.querySelector('button');" +
+    "try{if(localStorage.getItem(k)===v){d.remove();return;}}catch(e){}" +
+    "b.hidden=false;b.onclick=function(){d.remove();try{localStorage.setItem(k,v);}catch(e){}};})();</script>";
+}
+
 export async function handleFrontend(env, url, lang = "ja", showAll = false) {
   const ps = pageStrings(lang);
   // 既定は親投稿だけ（返信はスレッド画面で読む）。?tab=all で返信も混ぜた新着順にする。
@@ -189,7 +204,8 @@ export async function handleFrontend(env, url, lang = "ja", showAll = false) {
   });
   return htmlPage(
     seo(lang).homeTitle,
-    `<div class='intro'>${localizeLinks(ps.intro, lang)}` + siteHelp(lang) +
+    (list.firstPage ? consultBandHtml(lang) : "") +
+      `<div class='intro'>${localizeLinks(ps.intro, lang)}` + siteHelp(lang) +
       // 訪問カウンターの表示場所（src/views.js が数字を入れる。空なら非表示）
       "<span id='views' class='iv'></span></div>" +
       homeTabsHtml(lang, tab) +
