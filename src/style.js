@@ -200,13 +200,13 @@ const PAGE_STYLE =
   "background:var(--panel);color:var(--fg);font:inherit;font-size:16px;font-weight:400}" +
   ".req-form button{display:block;width:100%;min-height:48px;margin:20px 0;padding:10px 24px;border:0;border-radius:999px;" +
   "background:var(--accent-bg);color:var(--on-accent);font:inherit;font-size:16px;font-weight:700;cursor:pointer}" +
-  // ホームのお知らせの帯（2.9.1、相談のページへの案内）。幅いっぱい・枠なし・1行。押しやすいよう帯も×も高さ44px
-  ".cs-band{display:flex;background:color-mix(in srgb,var(--mark) 16%,var(--bg));font-size:14px;line-height:1.4}" +
-  ".cs-band a{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 16px}" +
-  ".cs-band span{flex:1;min-width:0}.cs-band b{flex:none;color:var(--accent);white-space:nowrap}" +
-  ".cs-band button{flex:none;width:44px;min-height:44px;margin-left:-16px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:20px;line-height:1;cursor:pointer}" +
-  ".cs-band button[hidden]{display:none}" +
-  // 「相談」タブのNEWの印（2.9.1）。文字の上に重ねるので、タブの幅も高さも変わらない
+  // ホームのお知らせの帯（2.9.1）。幅いっぱい・枠なし・1行。押しやすいよう帯も×も高さ44px
+  ".home-notice{display:flex;background:color-mix(in srgb,var(--mark) 16%,var(--bg));font-size:14px;line-height:1.4}" +
+  ".home-notice a{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 16px}" +
+  ".home-notice span{flex:1;min-width:0}.home-notice b{flex:none;color:var(--accent);white-space:nowrap}" +
+  ".home-notice button{flex:none;width:44px;min-height:44px;margin-left:-16px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:20px;line-height:1;cursor:pointer}" +
+  ".home-notice button[hidden]{display:none}" +
+  // ホームのタブに付けるNEWの印（2.9.1）。文字の上に重ねるので、タブの幅も高さも変わらない
   ".tab-new{position:relative;display:inline-block}.tab-new small{position:absolute;right:-2px;bottom:calc(100% - 2px);padding:0 4px;border-radius:7px;" +
   "background:var(--mark);color:#1e1c69;font-size:10px;font-weight:800;line-height:14px;letter-spacing:.02em}" +
   // 相談のページ（/consult、2.9.0）。class名は cs- で始める。フォームは上の .req-form を使い、複数行の欄・選択・確認の欄だけ足す
@@ -274,7 +274,7 @@ const PAGE_STYLE =
   "article.post{padding:14px 24px}article.post.indent-1{padding-left:48px}article.post.indent-2{padding-left:72px}" +
   ".post.line-up::before{left:43px}.post.indent-1.line-up::before{left:67px}.post.indent-2.line-up::before{left:91px}" +
   ".post.focus.line-up::before{left:47px}" +
-  ".cs-item{padding:14px 24px}.cs-jump{margin:14px 24px}.cs-band a{padding:6px 24px}.cs-band button{margin:0 8px 0 -24px}" +
+  ".cs-item{padding:14px 24px}.cs-jump{margin:14px 24px}.home-notice a{padding:6px 24px}.home-notice button{margin:0 8px 0 -24px}" +
   ".intro,.section-title,.posts-filter,.more,.profile,.agent-row,article.focus,.lang-fallback,.empty{padding-left:24px;padding-right:24px}" +
   ".doc{padding:8px 32px 24px}.content{font-size:16px}.focus .content{font-size:18px}footer.site{padding-left:24px;padding-right:24px}}" +
   // iPad横（1000px以上）：タイムラインの右に案内の列。ヘッダーは上のまま。トップの説明枠は右の列に移す

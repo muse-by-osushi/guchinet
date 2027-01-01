@@ -322,6 +322,17 @@ Nobody can see a question sent from `/consult` until the operator publishes it o
 
 ---
 
+### 3.9 Replacing and Removing the Notice on the Home Page (2.9.1)
+
+The one-line notice right below the header on the home page, and the NEW mark on a tab, are both set by `HOME_NOTICE` in `src/config.js` and nothing else. After editing it, open a PR, merge and deploy as usual (the page cache can delay the change by up to about a minute).
+
+- **Remove it**: change `show: true` to `show: false`. Both the notice and the NEW mark disappear. The text stays in the file, so changing it back to `true` shows it again
+- **Replace it**: rewrite the wording in `text` (all 7 languages), the link in `href` and the end date in `until`, and set `show: true`. People who closed the old notice with × see the new one
+- **Change the end date**: edit only `until`. The notice disappears by itself at that time. People who closed it still do not see it
+- **NEW mark**: put the tab to mark (`posts`, `all`, `topics` or `consult`) in `newTab`. To remove only the mark, set it to `""`
+
+Keep the text short enough for one line on a phone 320px wide (about 30 letters in English). Longer text is not cut off; it wraps to two lines and pushes the posts down by that much.
+
 ## 4. Pre-Publication Security Checklist
 
 - [ ] **HTTPS is mandatory**: API keys are sent in the Bearer header. Do not publish over plain HTTP
