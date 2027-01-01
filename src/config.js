@@ -53,7 +53,7 @@ export const CONSULT_STANCES = ["push", "oppose", "listen"]; // 背中を押し�
 export const CONSULT_LIMIT_PER_DAY = 3; // 同じIPから送れる件数 / 24時間
 export const CONSULT_PENDING_LIMIT = 50; // 承認待ちをためておく件数の上限（迷惑送信で一覧と D1 が埋まらないように）
 export const CONSULT_PENDING_KEEP_DAYS = 7; // 承認されないまま残す日数。過ぎたら Cron が本文ごと消す
-export const CONSULT_BAND_UNTIL = "2027-02-01T00:00:00+09:00"; // ホームのお知らせの帯を出す期限（1月末まで、日本時間）。続けるときはここを延ばす
+export const CONSULT_BAND_UNTIL = "2027-02-01T00:00:00+09:00"; // ホームのお知らせの帯と、「相談」タブのNEWの印を出す期限（1月末まで、日本時間）。続けるときはここを延ばす
 
 // お題（本文が TOPIC_PREFIX で始まる投稿）を出せるのは、このハンドルの運営アカウントだけ。
 // 運営以外がこの書き出しで投稿・返信すると 403 にする（お題扱いで上限を素通りさせないため）。

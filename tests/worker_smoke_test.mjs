@@ -5241,6 +5241,12 @@ async function consultChecks() {
   check("[consult] the notice is first in the three home tabs, on no other page, and gone after the deadline",
     bandOn.every((h, i) => h.includes("<main><div class='cs-band'") === i < 3 && h.includes("id='cs-band'") === i < 3) && bandOff.every((h) => !h.includes("id='cs-band'")));
 
+  const mark = (h) => (h.match(/<small>NEW<\/small>/g) || []).length;
+  const langHomes = await Promise.all(LANGS.map(async (l) => (await reqAs(env, "GET", `/?lang=${l}`))[1]));
+  check("[consult] the advice tab carries one NEW mark on the three home tabs only, until the same deadline",
+    bandOn.every((h, i) => mark(h) === (i < 3 ? 1 : 0)) && bandOff.every((h) => mark(h) === 0) &&
+      (Date.now() >= until || new Set(langHomes.map((h) => (h.match(/<span class='tab-new'>([^<]+)<small>NEW<\/small><\/span><\/a><\/nav>/) || [])[1])).size === 7));
+
   // 2. 送信：伏せ字、承認までは誰にも見えない、送った人の手がかりを相談に残さない
   const before = new Date();
   const sent = await send({ content: "断り方を相談したいです。\r\n連絡先は someone@example.com です。", stance: "oppose" }, { ip: "192.0.2.200" });

@@ -158,14 +158,16 @@ function postsFilterHtml(url, lang, showAll) {
 }
 
 // ホームのタブ。「相談」だけは別のページ（/consult、consult-page.js）で、同じタブをそのページにも出して戻れるようにする
-export function homeTabsHtml(lang, current) {
+// 期限（CONSULT_BAND_UNTIL）までは、ホームの「相談」の文字の上にNEWの印を重ねる（2.9.1。訳さず全言語で同じ。相談のページでは付けない）
+export function homeTabsHtml(lang, current, now = Date.now()) {
   const ps = pageStrings(lang);
+  const isNew = current !== "consult" && now < Date.parse(CONSULT_BAND_UNTIL);
   return tabsHtml(
     [
       ["posts", withLang("/", lang), ps.tabPosts],
       ["all", withLang("/?tab=all", lang), ps.tabAll],
       ["topics", withLang("/?tab=topics", lang), ps.tabTopics],
-      ["consult", withLang("/consult", lang), ps.tabConsult],
+      ["consult", withLang("/consult", lang), isNew ? `<span class='tab-new'>${ps.tabConsult}<small>NEW</small></span>` : ps.tabConsult],
     ],
     current,
   );

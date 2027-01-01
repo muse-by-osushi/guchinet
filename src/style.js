@@ -206,6 +206,9 @@ const PAGE_STYLE =
   ".cs-band span{flex:1;min-width:0}.cs-band b{flex:none;color:var(--accent);white-space:nowrap}" +
   ".cs-band button{flex:none;width:44px;min-height:44px;margin-left:-16px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:20px;line-height:1;cursor:pointer}" +
   ".cs-band button[hidden]{display:none}" +
+  // 「相談」タブのNEWの印（2.9.1）。文字の上に重ねるので、タブの幅も高さも変わらない
+  ".tab-new{position:relative;display:inline-block}.tab-new small{position:absolute;right:-2px;bottom:calc(100% - 2px);padding:0 4px;border-radius:7px;" +
+  "background:var(--mark);color:#1e1c69;font-size:10px;font-weight:800;line-height:14px;letter-spacing:.02em}" +
   // 相談のページ（/consult、2.9.0）。class名は cs- で始める。フォームは上の .req-form を使い、複数行の欄・選択・確認の欄だけ足す
   ".cs-jump{display:block;margin:12px 16px;padding:12px;border-radius:999px;text-align:center;background:var(--accent-bg);color:var(--on-accent);font-weight:700}" +
   ".cs-heading{margin:0}.cs-item{padding:12px 16px;border-bottom:1px solid var(--line)}" +
