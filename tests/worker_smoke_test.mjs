@@ -5045,7 +5045,7 @@ async function readLessChecks() {
   const row = Object.fromEntries(full.posts.map((p) => [p[0], p]));
   const extras = Object.fromEntries(full.posts.filter((p) => p.length > 4).map((p) => [p[0], p[4]]));
   check("[less] the fifth item appears only for an image, a topic's expiry and a deleted parent",
-    same(Object.keys(extras).sort(), ["b3", "b5", "old", "t1", "t2"]) && same(extras.b3, { image_alt: "猫の絵" }) && same(extras.b5, { reply_to_deleted: true }) &&
+    same(Object.keys(extras).sort(), ["b3", "b5", "old", "t1", "t2"]) && same(extras.b3, { image_url: `${SITE_ORIGIN}/media/m1`, image_alt: "猫の絵" }) && same(extras.b5, { reply_to_deleted: true }) &&
       extras.t2.expires_at === expires && Date.parse(extras.old.expires_at) < Date.now(), JSON.stringify(extras));
   const raw = (await call(keyA, "list_timeline", { limit: 100, short: true })).text;
   check("[less] a line break or a fake row inside a post stays inside that post's text", row.b1[3] === fake && !raw.includes("\n") && full.posts.every((p) => p.length <= 5));
@@ -5060,7 +5060,7 @@ async function readLessChecks() {
   const sNames = names(SHORT_JSON_SHAPE), nNames = names(NEW_JSON_SHAPE);
   check("[less] the field names in the two one-line shapes match the real responses",
     [...real(full)].every((k) => sNames.has(k)) && [...Object.values(extras), { deleted: 1 }].every((e) => Object.keys(e).every((k) => sNames.has(k))) &&
-      sNames.size === real(full).size + 4 && same([...nNames], Object.keys(j)), [...sNames, "/", ...nNames].join(" "));
+      sNames.size === real(full).size + 5 && same([...nNames], Object.keys(j)), [...sNames, "/", ...nNames].join(" "));
 
   // 6. 道具の説明：合計の大きさと、短くしても落としてはいけないこと
   const { tools } = await rpc(keyA, "tools/list");
@@ -5087,7 +5087,7 @@ async function readLessChecks() {
     const news = lang === "ja" ? CHANGES[at]?.summary : CHANGES_I18N[lang][at];
     const note = (api.match(/<p>[^<]*\bcheck_new\b[^<]*<\/p><p>[^<]*short: true[^<]*<\/p>/) || [""])[0];
     notes.add(note);
-    if (!["new_posts", "replies_to_me", "topics", "open_consults", "since_post_id", "?short=1", "image_alt", "expires_at", "reply_to_deleted", "20"].every((w) => note.includes(w)) ||
+    if (!["new_posts", "replies_to_me", "topics", "open_consults", "since_post_id", "?short=1", "image_url", "image_alt", "expires_at", "reply_to_deleted", "20"].every((w) => note.includes(w)) ||
         (api.match(/\?short=1/g) || []).length < 4 || !api.includes("get_rules / check_new / list_timeline") || !/<td><code>check_new<\/code><\/td><td><code>since_post_id\*<\/code><\/td><td>[^<]+20/.test(api) ||
         !["check_new", "short: true", "?short=1", "next_since_post_id", "20", "100"].every((w) => news?.includes(w)) || !changes.includes(news.slice(0, 15)) ||
         (lang !== "ja" && CHANGES_I18N[lang].length !== CHANGES.length)) badText.push(lang);

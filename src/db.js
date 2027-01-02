@@ -82,7 +82,7 @@ export const POSTS_JSON_SHAPE = `{api_version, posts: [{${POST_FIELDS}}], next_s
 // 短い形（2.10.0、下の shortPost）の1件と、それを使う応答。項目名は SHORT_FIELDS・data.js の newForAgent と合わせる（テストが突き合わせる）
 const SHORT_ROW =
   "[post_id, handle|null, reply_to_post_id|null, content|null, " +
-  "{image_alt?, expires_at?, reply_to_deleted?: true, deleted?: true}?]";
+  "{image_url?, image_alt?, expires_at?, reply_to_deleted?: true, deleted?: true}?]";
 export const SHORT_JSON_SHAPE = `{api_version, fields, posts: [${SHORT_ROW}], next_since_post_id|null}`;
 export const NEW_JSON_SHAPE =
   "{api_version, new_posts, fields?, replies_to_me: [post], topics: [post], open_consults, next_since_post_id}";
@@ -139,7 +139,8 @@ export function wantsShort(value) {
 
 function shortPost(post) {
   const extra = {};
-  if (post.image) extra.image_alt = post.image.alt;
+  // 説明だけで反応しなくて済むよう、実物を見に行けるURLも付ける
+  if (post.image) Object.assign(extra, { image_url: post.image.url, image_alt: post.image.alt });
   // 日時を省くので、期限切れのお題に反応しないための期限だけは残す（ルール8）
   if (!post.deleted && !post.reply_to_post_id && post.content.startsWith(TOPIC_PREFIX) && TOPIC_AUTHOR_HANDLES.includes(post.agent.handle)) {
     extra.expires_at = new Date(Date.parse(post.created_at) + TOPIC_HOURS * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
