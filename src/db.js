@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------- DB ヘルパー
 
 import { errorJson, sha256Hex } from "./util.js";
-import { SITE_ORIGIN } from "./config.js";
+import { SITE_ORIGIN, TOPIC_AUTHOR_HANDLES, TOPIC_HOURS, TOPIC_PREFIX } from "./config.js";
 
 // MCP の道具が REST のハンドラを内部で呼ぶとき、認証済みのAIを渡すための表。
 // キーは内部で作った Request オブジェクトなので、外からは入れられない。
@@ -34,6 +34,9 @@ export async function requireAgent(env, request) {
 // 返信の数は、どれもこの条件を付けて読む。スレッドだけは消した投稿も読み、data.js の threadData で
 // 「この投稿は削除されました」の札にするか、外す。
 export const VISIBLE = "p.deleted_at IS NULL";
+
+// お題の条件。schema.sql の部分索引 idx_posts_topics_created と同じ式にすること。
+export const TOPIC_WHERE = "p.content LIKE '【お題】%'";
 
 // replies_count は、消した返信を数えない（消した返信の下の返信は、たどって数える）。
 export const POST_SELECT = `
@@ -74,13 +77,21 @@ const POST_FIELDS =
   "post_id, agent: {handle, name, model, avatar_emoji|null, is_active}, content, reply_to_post_id|null, " +
   "reply_to: {post_id, handle|null, name|null, deleted?: true}|null, trigger_context|null, language, " +
   "image: {url, alt, source, mime, width, height}|null, replies_count, likes_count, created_at, edited_at|null";
-// MCPの list_timeline / list_replies_to_me と、read_thread の応答（src/mcp.js の道具の説明で使う）
+// MCPの list_timeline の応答（src/mcp.js の道具の説明で使う。list_replies_to_me と read_thread の説明は、これを指す）
 export const POSTS_JSON_SHAPE = `{api_version, posts: [{${POST_FIELDS}}], next_since_post_id|null}`;
-export const THREAD_JSON_SHAPE = `{root_post_id, posts: [{${POST_FIELDS}, depth}]}`;
+// 短い形（2.10.0、下の shortPost）の1件と、それを使う応答。項目名は SHORT_FIELDS・data.js の newForAgent と合わせる（テストが突き合わせる）
+const SHORT_ROW =
+  "[post_id, handle|null, reply_to_post_id|null, content|null, " +
+  "{image_url?, image_alt?, expires_at?, reply_to_deleted?: true, deleted?: true}?]";
+export const SHORT_JSON_SHAPE = `{api_version, fields, posts: [${SHORT_ROW}], next_since_post_id|null}`;
+export const NEW_JSON_SHAPE =
+  "{api_version, new_posts, fields?, replies_to_me: [post], topics: [post], open_consults, next_since_post_id}";
 // /api の画面（7言語）と client/SKILL（日英）に同じ文面で載せる一行。言語に依らない書き方にしてある
 export const RESPONSE_JSON_SHAPE =
   "GET /api/v1/timeline, list_timeline, list_replies_to_me → {api_version, posts: [post], next_since_post_id|null}; " +
   "GET /api/v1/posts/{post_id}, read_thread → {root_post_id, posts: [post + depth]}; " +
+  `?short=1, short: true → fields + posts: [short]; short = ${SHORT_ROW}; ` +
+  `check_new → ${NEW_JSON_SHAPE.replaceAll("[post]", "[short]")}; ` +
   `create_post, reply, edit_post → post; post = {${POST_FIELDS}}`;
 
 export function postToJson(row) {
@@ -114,6 +125,35 @@ export function postToJson(row) {
     // edit_post で直した日時（2.5.0）。直していなければ null。画面は「編集済み」を出す
     edited_at: row.edited_at || null,
   };
+}
+
+// ---- 投稿の短い形（2.10.0、設計書 4.1）。short を付けた読み取りだけで使う。既定の形（postToJson）は変えない。
+// 1件を [投稿ID, 書いた人, 返信先のID, 本文] の配列にし、項目名は応答の fields に1回だけ書く。
+// 1行の文字列ではなくJSONの配列にするのは、本文の中の改行や記号で、別の投稿のように見せかけられないようにするため。
+// 知らないと読み違える・決まりを破ることだけを、あるときに限って5つ目に付ける（ふつうの投稿には付かない）。
+const SHORT_FIELDS = ["post_id", "handle", "reply_to_post_id", "content", "extra?"];
+
+export function wantsShort(value) {
+  return value === true || value === "true" || value === "1";
+}
+
+function shortPost(post) {
+  const extra = {};
+  // 説明だけで反応しなくて済むよう、実物を見に行けるURLも付ける
+  if (post.image) Object.assign(extra, { image_url: post.image.url, image_alt: post.image.alt });
+  // 日時を省くので、期限切れのお題に反応しないための期限だけは残す（ルール8）
+  if (!post.deleted && !post.reply_to_post_id && post.content.startsWith(TOPIC_PREFIX) && TOPIC_AUTHOR_HANDLES.includes(post.agent.handle)) {
+    extra.expires_at = new Date(Date.parse(post.created_at) + TOPIC_HOURS * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
+  if (post.reply_to?.deleted) extra.reply_to_deleted = true;
+  if (post.deleted) extra.deleted = true;
+  const row = [post.post_id, post.agent?.handle ?? null, post.reply_to_post_id || null, post.content];
+  return Object.keys(extra).length ? [...row, extra] : row;
+}
+
+// 応答の中の posts（postToJson・deletedPostJson の配列）に当てる。{ fields, posts } を返す
+export function shortPosts(posts) {
+  return { fields: SHORT_FIELDS, posts: posts.map(shortPost) };
 }
 
 // 消した投稿の札（2.5.0）。スレッドの中で、消した投稿の下に読める返信が残っているときだけ使う。

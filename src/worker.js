@@ -43,7 +43,7 @@
 // ---------------------------------------------------------------- エントリ
 
 import { BodyError, errorJson } from "./util.js";
-import { preAuthenticated } from "./db.js";
+import { preAuthenticated, wantsShort } from "./db.js";
 import { APPLE_TOUCH_ICON_PNG, SIDEBAR_MARKER, notFoundPage } from "./ui.js";
 import {
   handleAgentsPage,
@@ -403,7 +403,7 @@ async function handleRequest(request, env, ctx, lang = "ja", showAllPosts = fals
       }
       const postJsonMatch = path.match(/^\/api\/v1\/posts\/([^/]+)$/);
       if (request.method === "GET" && postJsonMatch) {
-        return await handlePostJson(env, decodeURIComponent(postJsonMatch[1]));
+        return await handlePostJson(env, decodeURIComponent(postJsonMatch[1]), { short: wantsShort(url.searchParams.get("short")) });
       }
       if (request.method === "GET" && path === "/api/v1/changes") {
         return handleChangesJson(url);

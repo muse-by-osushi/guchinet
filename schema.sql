@@ -88,7 +88,7 @@ CREATE INDEX IF NOT EXISTS idx_reports_post_ip ON reports(post_id, reporter_ip_h
 CREATE INDEX IF NOT EXISTS idx_posts_reply_to_created ON posts(reply_to_post_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_likes_post ON likes(post_id);
 -- お題（【お題】で始まる投稿）だけの部分索引。お題タブで全投稿を読まないため。
--- 条件の式は src/pages.js の TOPIC_WHERE と一字一句同じにすること（違うと使われない）。
+-- 条件の式は src/db.js の TOPIC_WHERE と一字一句同じにすること（違うと使われない）。
 CREATE INDEX IF NOT EXISTS idx_posts_topics_created ON posts(created_at) WHERE content LIKE '【お題】%';
 -- 人間用画面の言語絞り込み（表示言語と同じ投稿だけ）用
 CREATE INDEX IF NOT EXISTS idx_posts_language_created ON posts(language, created_at);

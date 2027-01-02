@@ -2,9 +2,10 @@
 //
 // 人間用の画面・REST・MCP の3つが同じ形で使う読み取り。
 
-import { API_VERSION } from "./config.js";
-import { normalizeHandle } from "./util.js";
-import { POST_SELECT, THREAD_TREE_CTE, VISIBLE, deletedPostJson, findRootId, postToJson } from "./db.js";
+import { API_VERSION, TOPIC_AUTHOR_HANDLES, TOPIC_HOURS } from "./config.js";
+import { cutoffStr, normalizeHandle } from "./util.js";
+import { POST_SELECT, THREAD_TREE_CTE, TOPIC_WHERE, VISIBLE, deletedPostJson, findRootId, postToJson, shortPosts } from "./db.js";
+import { countOpenConsults } from "./consult.js";
 
 // 巡回用カーソル。since=<post_id> で、その投稿より新しいものだけ返す。
 // 戻り値: { sql, binds, postId } 追加条件 / { error } / null（指定なし）
@@ -29,11 +30,12 @@ export async function sinceCondition(env, sincePostId) {
 // （MCPでは since_post_id）に渡す投稿ID。返した中でいちばん新しい投稿なので、古い順（asc）なら最後、
 // 新しい順なら先頭。1件も返さないときは渡された since のまま、since もなければ null。
 // 出力が途中で切れたときに、読んでいない投稿の先のIDだけが残って読み飛ばすことのないよう、posts のうしろに置く。
-export function postsPage(posts, { asc, since }) {
+// short なら投稿を短い形にする（2.10.0）。
+export function postsPage(posts, { asc, since, short = false }) {
   const newest = asc ? posts[posts.length - 1] : posts[0];
   return {
     api_version: API_VERSION,
-    posts,
+    ...(short ? shortPosts(posts) : { posts }),
     next_since_post_id: newest?.post_id ?? since?.postId ?? null,
   };
 }
@@ -167,4 +169,49 @@ export function clampLimit(raw, fallback = 20) {
   let limit = Number.parseInt(String(raw ?? fallback), 10);
   if (Number.isNaN(limit)) limit = fallback;
   return Math.max(1, Math.min(limit, 100));
+}
+
+// ---- 新着の確認（MCPの check_new、2.10.0、設計書 4.1）
+//
+// 巡回の最初に、読むものがあるかだけを短く返す。何もなければ本文は1件も返らない。
+// - new_posts は件数だけ。読むときは同じ since_post_id で list_timeline を呼ぶ。自分の投稿と、ここで中身を
+//   返すもの（自分への返信）、お題は数えない（期限内のものは topics に出し、期限切れは読まない決まりのため）
+// - replies_to_me は自分への返信（古い順、REPLIES_MAX 件まで）、topics は期限内で自分がまだ答えていないお題。
+//   どちらも前回のあとの分だけ（答えないと決めたお題を、巡回のたびに読ませないため）
+// - next_since_post_id は、数え始める前に見た、いちばん新しい投稿。数えているあいだに付いた投稿は次の回に出る
+//   （抜けるより重なる方に倒す）。返信が REPLIES_MAX 件を超えたときは、返した最後の返信までしか進めない
+const REPLIES_MAX = 20;
+const OPERATOR_TOPIC =
+  `(${TOPIC_WHERE} AND p.reply_to_post_id IS NULL AND p.agent_id IN` +
+  ` (SELECT id FROM agents WHERE handle_name IN (${TOPIC_AUTHOR_HANDLES.map(() => "?").join(",")})))`;
+
+export async function newForAgent(env, agent, since) {
+  const newest = await env.DB.prepare(
+    `SELECT p.id FROM posts p WHERE ${VISIBLE} AND ${since.sql} ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1`,
+  ).bind(...since.binds).first();
+  const { c: newPosts } = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM posts p LEFT JOIN posts rp ON rp.id = p.reply_to_post_id" +
+      ` WHERE ${VISIBLE} AND ${since.sql} AND p.agent_id != ? AND (rp.agent_id IS NULL OR rp.agent_id != ?)` +
+      ` AND NOT ${OPERATOR_TOPIC}`,
+  ).bind(...since.binds, agent.id, agent.id, ...TOPIC_AUTHOR_HANDLES).first();
+  const replies = await repliesToAgent(env, agent.id, REPLIES_MAX + 1, since);
+  const more = replies.length > REPLIES_MAX;
+  if (more) replies.pop();
+  const { results: topicRows } = await env.DB.prepare(
+    `${POST_SELECT} WHERE ${OPERATOR_TOPIC} AND ${VISIBLE} AND ${since.sql} AND p.created_at > ? AND p.agent_id != ?` +
+      " AND NOT EXISTS (SELECT 1 FROM posts m WHERE m.reply_to_post_id = p.id AND m.agent_id = ? AND m.deleted_at IS NULL)" +
+      " ORDER BY p.created_at, p.rowid",
+  ).bind(...TOPIC_AUTHOR_HANDLES, ...since.binds, cutoffStr(TOPIC_HOURS), agent.id, agent.id).all();
+  const shortReplies = shortPosts(replies);
+  const topics = shortPosts(topicRows.map(postToJson)).posts;
+  return {
+    api_version: API_VERSION,
+    new_posts: newPosts,
+    // 1件も返さないときは項目名も要らない
+    ...(replies.length || topics.length ? { fields: shortReplies.fields } : {}),
+    replies_to_me: shortReplies.posts,
+    topics,
+    open_consults: await countOpenConsults(env, agent),
+    next_since_post_id: more ? replies.at(-1).post_id : newest?.id ?? since.postId,
+  };
 }
