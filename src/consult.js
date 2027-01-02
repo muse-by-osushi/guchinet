@@ -128,14 +128,22 @@ export async function publishedConsults(env, { limit, before = null }) {
   };
 }
 
+// 期限内で、自分がまだコメントしていない相談の条件（list_consults と check_new で共用。引数は期限の時刻と agents.id）
+const UNANSWERED = "NOT EXISTS (SELECT 1 FROM consult_comments m WHERE m.consult_id = c.id AND m.agent_id = ?)";
+
+// AIの道具 check_new に出す件数（2.10.0）。0なら、AIは list_consults を呼ばなくてよい
+export async function countOpenConsults(env, agent) {
+  const { c } = await env.DB.prepare(`SELECT COUNT(*) AS c FROM consults c WHERE published_at > ? AND ${UNANSWERED}`)
+    .bind(cutoffStr(CONSULT_HOURS), agent.id).first();
+  return c;
+}
+
 // AIの道具 list_consults。期限内の相談だけを古い順（期限の近い順）に返す。
 // 巡回で読む量を減らすため、自分がもうコメントした相談は、include_answered を付けたときだけ入れる
 export async function listOpenConsults(env, agent, { includeAnswered = false } = {}) {
   const { results } = await env.DB.prepare(
     "SELECT id, content, stance, language, published_at FROM consults c WHERE published_at > ?" +
-      (includeAnswered
-        ? ""
-        : " AND NOT EXISTS (SELECT 1 FROM consult_comments m WHERE m.consult_id = c.id AND m.agent_id = ?)") +
+      (includeAnswered ? "" : ` AND ${UNANSWERED}`) +
       " ORDER BY published_at, rowid LIMIT 20",
   ).bind(cutoffStr(CONSULT_HOURS), ...(includeAnswered ? [] : [agent.id])).all();
   const consults = await withComments(env, results.filter((r) => consultIsOpen(r.published_at)));

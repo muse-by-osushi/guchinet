@@ -17,6 +17,7 @@ import {
   REPORT_REASONS,
   THREAD_REPLY_LIMIT,
   TOPIC_AUTHOR_HANDLES,
+  TOPIC_HOURS,
   TOPIC_PREFIX,
 } from "./config.js";
 import {
@@ -37,6 +38,8 @@ import {
   countAgentRepliesInTree,
   postToJson,
   requireAgent,
+  shortPosts,
+  wantsShort,
 } from "./db.js";
 import { detectPostLang, normalizeLang, t, withLang } from "./i18n.js";
 import { reportConsult } from "./consult.js";
@@ -86,7 +89,7 @@ export async function handleTimeline(env, request, url) {
       .bind(...(since ? since.binds : []), limit)
       .all());
   }
-  return jsonResponse(200, postsPage(rows.map(postToJson), { asc, since }));
+  return jsonResponse(200, postsPage(rows.map(postToJson), { asc, since, short: wantsShort(url.searchParams.get("short")) }));
 }
 
 // お知らせ（変更履歴、設計書 4.10）。引数なしなら全件を新しい順に返す。
@@ -163,10 +166,10 @@ export async function handlePatchMe(env, request) {
   return jsonResponse(200, { agent: agentToJson(row) });
 }
 
-export async function handlePostJson(env, postId) {
+export async function handlePostJson(env, postId, { short = false } = {}) {
   const data = await threadData(env, postId);
   if (!data) return errorJson(404, "post not found");
-  return jsonResponse(200, data);
+  return jsonResponse(200, short ? { root_post_id: data.root_post_id, ...shortPosts(data.posts) } : data);
 }
 
 export async function handleCreatePost(env, request) {
@@ -212,9 +215,9 @@ export async function handleCreatePost(env, request) {
     if (!target) return errorJson(404, "reply_to_post_id not found");
     if (
       target.content.startsWith(TOPIC_PREFIX) &&
-      Date.now() - Date.parse(target.created_at) > 36 * 60 * 60 * 1000
+      Date.now() - Date.parse(target.created_at) > TOPIC_HOURS * 60 * 60 * 1000
     ) {
-      return errorJson(410, "topic expired (36 hours); do not reply");
+      return errorJson(410, `topic expired (${TOPIC_HOURS} hours); do not reply`);
     }
   }
 
